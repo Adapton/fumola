@@ -10,7 +10,8 @@ import sys, random, os
 # to date is a fold over the input that a removal re-walks.
 # STICKY=L: sticky ancestors (^ticket(992)), as in tools/sort-diff-sweep.py.
 # The line starts with the graph's size after the build (nodes) and the input's cells (elements plus placeholders).
-# Each removal reports (misses, reevaluations, hits, edgesAligned, signalings, elements sorted in chunks): misses are thunks evaluated afresh (put again
+# Each removal reports (misses, reevaluations, hits, edgesAligned, signalings, elements sorted in chunks, chunks sorted,
+# elements merged by chunk-stream merges): misses are thunks evaluated afresh (put again
 # with a new body, or new), reevaluations are repairs that could not realign; together, the work redone.
 strategy, size, count = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 STICKY = os.environ.get("STICKY")
@@ -18,7 +19,7 @@ rng = random.Random(7)
 if count.startswith("at:"): positions = [int(p) for p in count[3:].split(",")]
 elif count == "all": positions = list(range(2, size + 1))
 else: positions = sorted(rng.sample(range(2, size + 1), int(count)))
-setcell = "  let _ = `lazyMergeSort(`strategy) := #cartesian;\n" if strategy in ("cartesian", "chunked-cartesian") else ""
+setcell = "  let _ = `lazyMergeSort(`strategy) := #cartesian;\n" if strategy in ("cartesian", "chunked-cartesian", "stream-cartesian") else ""
 if STICKY: setcell += f"  M.setStickyLevel({int(STICKY)});\n"
 sort, vals = {
     "inductive": ("M.lazyMergeSort_(force tree_)", "lazyVals(LazyList.takeN_(sorted, size).0, 0, [])"),
@@ -28,6 +29,9 @@ sort, vals = {
     # ^ticket(996): CHUNK=K, subtrees below level K sorted as one chunk (levelTree.chunkedMergeSort_)
     "chunked-inductive": (f"M.chunkedMergeSort_(force tree_, {int(os.environ.get('CHUNK', '0'))})", "lazyVals(LazyList.takeN_(sorted, size).0, 0, [])"),
     "chunked-cartesian": (f"M.chunkedMergeSort_(force tree_, {int(os.environ.get('CHUNK', '0'))})", "lazyVals(LazyList.takeN_(sorted, size).0, 0, [])"),
+    # ^ticket(996), the second half: chunk streams, merges a chunk at a time (levelTree.chunkStreamSort_)
+    "stream-inductive": (f"M.chunkStreamSort_(force tree_, {int(os.environ.get('CHUNK', '0'))})", "M.chunkStreamVals(force sorted, [])"),
+    "stream-cartesian": (f"M.chunkStreamSort_(force tree_, {int(os.environ.get('CHUNK', '0'))})", "M.chunkStreamVals(force sorted, [])"),
 }[strategy]
 own = "M.stickySymbol(p)" if STICKY else "p"
 print('''import A "fumola/system/adapton";
@@ -67,10 +71,11 @@ do {
   // (^ticket(996) the elements chunks sorted, a counter peeked, so reading it records no edge)
   let chunked = func() : Nat { switch (A.peek(`chunkElements)) { case (?n) n; case _ 0 } };
   let chunkCount = func() : Nat { switch (A.peek(`chunks)) { case (?n) n; case _ 0 } };
+  let merged = func() : Nat { switch (A.peek(`chunkMerged)) { case (?n) n; case _ 0 } };
   let one = func(p : Symbol) : Text {
     A.scratch(thunk {
       let m0 = count(`forceBeginCacheMiss); let r0 = count(`reevaluations); let h0 = count(`forceBeginCacheHit);
-      let a0 = count(`edgesAligned); let s0 = count(`signalings); let e0 = chunked(); let c0 = chunkCount();
+      let a0 = count(`edgesAligned); let s0 = count(`signalings); let e0 = chunked(); let c0 = chunkCount(); let g0 = merged();
       do ? {
         let editor = List.Edit.cursor(list!.next);
         let editor = List.Edit.gotoSymbol(editor, ''' + own + ''')!;
@@ -79,7 +84,7 @@ do {
       let got = force output_;
       let ok = got == expected(raw, p, 0, []);
       debug_show((count(`forceBeginCacheMiss) - m0, count(`reevaluations) - r0, count(`forceBeginCacheHit) - h0,
-                  count(`edgesAligned) - a0, count(`signalings) - s0, chunked() - e0, chunkCount() - c0)) # (if ok "" else "WRONG")
+                  count(`edgesAligned) - a0, count(`signalings) - s0, chunked() - e0, chunkCount() - c0, merged() - g0)) # (if ok "" else "WRONG")
     })
   };
   // (the graph a run from scratch builds, in nodes, and the input's cells: elements plus placeholders)

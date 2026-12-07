@@ -908,7 +908,7 @@ module {
   func chunkElements<X>(t : LevelTree_<X>, acc : [(Symbol, X)]) : [(Symbol, X)] {
     switch (@ t) {
       case (#empty) acc;
-      case (#element(e)) acc # [(e.symbol, e.element)];
+      case (#element(e)) prim "arrayPushBack" (acc, (e.symbol, e.element));
       case (#binary(b)) chunkElements(b.right, chunkElements(b.left, acc));
     }
   };
@@ -923,7 +923,7 @@ module {
     do within space (`chunk(name)) { chunkList(sorted, 0, nilList) }
   };
   func chunkKeyed<X>(elems : [(Symbol, X)], i : Nat, acc : [(X, Symbol)]) : [(X, Symbol)] {
-    if (i >= elems.size()) acc else chunkKeyed(elems, i + 1, acc # [(elems[i].1, elems[i].0)])
+    if (i >= elems.size()) acc else chunkKeyed(elems, i + 1, prim "arrayPushBack" (acc, (elems[i].1, elems[i].0)))
   };
   func chunkList<X>(sorted : [(X, Symbol)], i : Nat, nilList : LazyList_<X>) : LazyList<X> {
     if (i >= sorted.size()) null
@@ -959,6 +959,201 @@ module {
             })
         };
     }
+  };
+
+  /// A sorted stream in chunks (^ticket(996), the second half): each cell holds a sorted run, as an array of (element,
+  /// symbol), named by its first symbol, and one continuation for the rest. A stream of n elements in chunks of about 2^K
+  /// is about n / 2^K cells, not n.
+  public type ChunkCell<X> = {
+    chunk : [(X, Symbol)];
+    name : Symbol;
+    next : ChunkList_<X>
+  };
+  public type ChunkList<X> = ?ChunkCell<X>;
+  public type ChunkList_<X> = Pointer<Thunk<ChunkList<X>>>;
+
+  /// Whether a symbol starts a chunk at level `k`: the input's rule, a gap whose level's first sample is `k` or more.
+  func chunkBoundary(s : Symbol, k : Nat) : Bool {
+    Prim.symbolLevel(s) >= k * 262144
+  };
+
+  /// A leaf chunk, sorted in one step, as one cell.
+  func sortedChunkCell<X>(name : Symbol, elems : [(Symbol, X)], nil : ChunkList_<X>) : ChunkList<X> {
+    Counters.add(`chunkElements, elems.size());
+    Counters.inc(`chunks);
+    let sorted = prim "arraySort" (chunkKeyed(elems, 0, []));
+    ?{ chunk = sorted; name; next = nil }
+  };
+
+  /// The element at (cell, i), and where the stream goes on after it: the next index, or the next cell's first.
+  func chunkAdvance<X>(c : ChunkCell<X>, i : Nat) : (ChunkList<X>, Nat) {
+    if (i + 1 < c.chunk.size()) (?c, i + 1) else (force(c.next), 0)
+  };
+  func chunkHead<X>(c : ChunkList<X>, i : Nat) : Symbol {
+    switch c { case (?x) x.chunk[i].1; case null `end }
+  };
+
+  /// Merge two chunk streams from positions (xc, i) and (yc, j), the run built so far in `acc`, giving a chunk at a time:
+  /// the output is cut before any element whose symbol starts a chunk at level `k`, the input's rule, so a cut is the same
+  /// whatever else the merge holds, and an edit leaves the cuts away from it where they were. Each continuation is one
+  /// thunk, in the space of the merge's tree node (`node`): named by the two heads it will compare (cartesian), or by the
+  /// element that starts the next chunk (inductive).
+  func chunkMerge<X>(xc : ChunkList<X>, i : Nat, yc : ChunkList<X>, j : Nat, acc : [(X, Symbol)],
+                     k : Nat, cartesian : Bool, nil : ChunkList_<X>) : ChunkList<X> {
+    switch (xc, yc) {
+      case (null, null) {
+        if (acc.size() == 0) null else { Counters.add(`chunkMerged, acc.size()); ?{ chunk = acc; name = acc[0].1; next = nil } }
+      };
+      case _ {
+        let takeX = switch (xc, yc) {
+          case (?_, null) true;
+          case (null, ?_) false;
+          case (?x, ?y) x.chunk[i].0 <= y.chunk[j].0;
+          case _ true;
+        };
+        let e = if takeX (xc!).chunk[i] else (yc!).chunk[j];
+        if (acc.size() > 0 and chunkBoundary(e.1, k)) {
+          Counters.add(`chunkMerged, acc.size());
+          let step = if cartesian (chunkHead(xc, i))(chunkHead(yc, j)) else e.1;
+          ?{ chunk = acc;
+             name = acc[0].1;
+             next = step := thunk { chunkMerge(xc, i, yc, j, [], k, cartesian, nil) } }
+        } else {
+          if takeX {
+            let (xc2, i2) = chunkAdvance(xc!, i);
+            chunkMerge(xc2, i2, yc, j, prim "arrayPushBack" (acc, e), k, cartesian, nil)
+          } else {
+            let (yc2, j2) = chunkAdvance(yc!, j);
+            chunkMerge(xc, i, yc2, j2, prim "arrayPushBack" (acc, e), k, cartesian, nil)
+          }
+        }
+      };
+    }
+  };
+
+  /// mergeSort over chunk streams (^ticket(996), the second half): leaf chunks below level `k` sorted in one step, as in
+  /// `chunkedMergeSort_`, and every merge above them a chunk at a time, inductive or cartesian as the strategy cell says.
+  public func chunkStreamSort_<X>(t : ?SeqTree_<X>, k : Nat) : ChunkList_<X> {
+    let nil = `(nilChunks) := thunk { null };
+    if (t == null) { return nil };
+    let chunk = func(name : Symbol, elems : [(Symbol, X)]) : ChunkList<X> { sortedChunkCell(name, elems, nil) };
+    switch (mergeStrategy()) {
+      case (#cartesian)
+        `result := thunk {
+          reduceChunked_(t!, k, null, chunk,
+            func(symbol : Symbol, xs : ChunkList<X>, ys : ChunkList<X>) : ChunkList<X> {
+              do within space (`cmerge(symbol)) { chunkMerge(xs, 0, ys, 0, [], k, true, nil) }
+            })
+        };
+      case _
+        `result := thunk {
+          reduceChunked_(t!, k, null, chunk,
+            func(symbol : Symbol, xs : ChunkList<X>, ys : ChunkList<X>) : ChunkList<X> {
+              do within space (`cmerge(symbol)) { chunkMerge(xs, 0, ys, 0, [], k, false, nil) }
+            })
+        };
+    }
+  };
+
+  /// A chunk stream's elements, in order, forced to the end.
+  public func chunkStreamVals<X>(c : ChunkList<X>, acc : [X]) : [X] {
+    switch c {
+      case null acc;
+      case (?x) chunkStreamVals(force(x.next), chunkArrayVals(x.chunk, 0, acc));
+    }
+  };
+  func chunkArrayVals<X>(a : [(X, Symbol)], i : Nat, acc : [X]) : [X] {
+    if (i >= a.size()) acc else chunkArrayVals(a, i + 1, prim "arrayPushBack" (acc, a[i].0))
+  };
+  /// Its cells, counted.
+  public func chunkStreamCells<X>(c : ChunkList<X>, n : Nat) : Nat {
+    switch c { case null n; case (?x) chunkStreamCells(force(x.next), n + 1) }
+  };
+
+  /// Chunked input (^ticket(996); Matthew, 2026-12-07: "it doesn't make sense to measure graph nodes more until we do chunked
+  /// lists/streams"). An input array cut into chunks by the stream's rule, a new chunk at each element whose symbol starts one
+  /// at level `k`, as (the chunk's first symbol, its elements): a `List` of these has a cell per chunk, and `fromList` over it
+  /// builds a level tree whose leaves are chunks and whose gaps are the chunks' first symbols, all at level `k` or above.
+  /// A placeholder (sticky ancestors, `stickyInput`) is a chunk of its own with no elements, which `fromList` makes an empty
+  /// leaf: its gap stays in the tree when the element after it goes. That element always starts a new chunk, under its own
+  /// (derived) symbol, whatever its level, as it does a cell of its own in `stickyInput`.
+  public func chunkInput<X>(a : [(Symbol, X)], k : Nat) : [(Symbol, [(Symbol, X)])] {
+    chunkInputAt(a, k, 0, [])
+  };
+  func chunkInputAt<X>(a : [(Symbol, X)], k : Nat, i : Nat, out : [(Symbol, [(Symbol, X)])]) : [(Symbol, [(Symbol, X)])] {
+    if (i >= a.size()) out
+    else if (isSticky(a[i].0)) chunkInputAt(a, k, i + 1, prim "arrayPushBack" (out, (a[i].0, [])))
+    else chunkInputFrom(a, k, i + 1, a[i].0, [a[i]], out)
+  };
+  func chunkInputFrom<X>(a : [(Symbol, X)], k : Nat, i : Nat, first : Symbol, cur : [(Symbol, X)],
+                         out : [(Symbol, [(Symbol, X)])]) : [(Symbol, [(Symbol, X)])] {
+    if (i >= a.size()) prim "arrayPushBack" (out, (first, cur))
+    else if (chunkBoundary(a[i].0, k) or isSticky(a[i].0))
+      chunkInputAt(a, k, i, prim "arrayPushBack" (out, (first, cur)))
+    else chunkInputFrom(a, k, i + 1, first, prim "arrayPushBack" (cur, a[i]), out)
+  };
+
+  /// mergeSort of a level tree of chunks into a chunk stream: each leaf chunk sorted in one step, each merge a chunk at a
+  /// time with its output cut by the same rule, inductive or cartesian as the strategy cell says.
+  public func chunkTreeSort_<X>(t : ?SeqTree_<[(Symbol, X)]>, k : Nat) : ChunkList_<X> {
+    let nil = `(nilChunks) := thunk { null };
+    if (t == null) { return nil };
+    let leaf = func(name : Symbol, elems : [(Symbol, X)]) : ChunkList<X> { sortedChunkCell(name, elems, nil) };
+    switch (mergeStrategy()) {
+      case (#cartesian)
+        `result := thunk {
+          reduce_(t!, null, leaf,
+            func(symbol : Symbol, xs : ChunkList<X>, ys : ChunkList<X>) : ChunkList<X> {
+              do within space (`cmerge(symbol)) { chunkMerge(xs, 0, ys, 0, [], k, true, nil) }
+            })
+        };
+      case _
+        `result := thunk {
+          reduce_(t!, null, leaf,
+            func(symbol : Symbol, xs : ChunkList<X>, ys : ChunkList<X>) : ChunkList<X> {
+              do within space (`cmerge(symbol)) { chunkMerge(xs, 0, ys, 0, [], k, false, nil) }
+            })
+        };
+    }
+  };
+
+  /// Remove the element with symbol `s` from a list of chunks, editing one cell: its chunk without it; or, when `s` starts its
+  /// chunk (a boundary), the rest of that chunk joined to the chunk before and the cell removed (the first chunk keeps its
+  /// cell, its first symbol changing to the next element's).
+  public func chunkRemove<X>(list : List.List_<[(Symbol, X)]>, s : Symbol) {
+    chunkRemoveFrom(List.Edit.cursor(list), null, s)
+  };
+  func chunkRemoveFrom<X>(ed : List.Edit.Editor<[(Symbol, X)]>, prev : ?List.Edit.Editor<[(Symbol, X)]>, s : Symbol) {
+    switch (@(ed.cursor)) {
+      case null {};
+      case (?cell) {
+        if (cell.symbol == s) {
+          let rest = prim "arraySlice" (cell.element, 1, cell.element.size());
+          // joined to the chunk before, unless there is none or it is a placeholder's: then this cell stays, renamed for
+          // its next element (or goes, with none left)
+          let join = switch prev { case (?p) { not isSticky(((@(p.cursor))!).symbol) }; case null false };
+          if join {
+            let p = prev!;
+            let pc = (@(p.cursor))!;
+            let _ = List.Edit.replace(p, prim "arrayConcat" (pc.element, rest));
+            let _ = List.Edit.remove(ed);
+          } else {
+            if (rest.size() == 0) { let _ = List.Edit.remove(ed) }
+            else { ed.cursor := ?{ element = rest; symbol = rest[0].0; next = cell.next } }
+          }
+        } else if (chunkHas(cell.element, s, 0)) {
+          let _ = List.Edit.replace(ed, chunkWithout(cell.element, s, 0, []));
+        } else {
+          chunkRemoveFrom(List.Edit.next(ed)!, ?ed, s)
+        }
+      };
+    }
+  };
+  func chunkHas<X>(a : [(Symbol, X)], s : Symbol, i : Nat) : Bool {
+    if (i >= a.size()) false else if (a[i].0 == s) true else chunkHas(a, s, i + 1)
+  };
+  func chunkWithout<X>(a : [(Symbol, X)], s : Symbol, i : Nat, acc : [(Symbol, X)]) : [(Symbol, X)] {
+    if (i >= a.size()) acc else chunkWithout(a, s, i + 1, if (a[i].0 == s) acc else prim "arrayPushBack" (acc, a[i]))
   };
 
   /// mergeSort by a balanced split (^report(85), ^ticket(990); Matthew, 2026-12-07: "introduce an intermediary inductive step for

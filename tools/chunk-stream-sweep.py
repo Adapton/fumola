@@ -1,0 +1,61 @@
+import sys, random, os
+# ^report(85), ^ticket(996): chunked input and chunk streams. The input cut into chunks where a symbol's level reaches K
+# (levelTree.chunkInput), a List of chunks, a level tree over them (fromList), sorted into a chunk stream
+# (levelTree.chunkTreeSort_); then each removal made inside A.scratch by editing one chunk (levelTree.chunkRemove), the
+# output forced, its counters read and the output checked; the scratch puts the graph back.
+#   python3 tools/chunk-stream-sweep.py <inductive|cartesian> <size> <K> <count | at:p,q,...> > /tmp/x.fumola
+# The line: chunks in the input, cells in the sorted stream, the graph's nodes after the build; then for each removal, by
+# its position: (misses, reevaluations, elements sorted in chunks, elements merged, OK or WRONG). "root" is the element at
+# the highest gap. Work is misses + reevaluations.
+naming, size, k, count = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+rng = random.Random(7)
+positions = [int(p) for p in count[3:].split(",")] if count.startswith("at:") else sorted(rng.sample(range(1, size), int(count)))
+setcell = "  let _ = `lazyMergeSort(`strategy) := #cartesian;\n" if naming == "cartesian" else ""
+# STICKY=L: sticky ancestors (^ticket(992)): elements whose symbol's first level sample is L or more keep a placeholder, and a
+# removal removes the element's own cell, under its derived symbol
+STICKY = os.environ.get("STICKY")
+if STICKY: setcell += f"  M.setStickyLevel({int(STICKY)});\n"
+print('''import A "fumola/system/adapton";
+import M "fumola/collections/levelTree";
+import List "fumola/collections/List";
+import R "fumola/collections/randomInput";
+do {
+  func vals(a : [(Symbol, Nat)], i : Nat, acc : [Nat]) : [Nat] { if (i >= a.size()) acc else vals(a, i + 1, prim "arrayPushBack" (acc, a[i].1)) };
+  func without(a : [(Symbol, Nat)], s : Symbol, i : Nat, acc : [Nat]) : [Nat] {
+    if (i >= a.size()) prim "arraySort" acc else without(a, s, i + 1, if (a[i].0 == s) acc else prim "arrayPushBack" (acc, a[i].1))
+  };
+  let count = func(c : Symbol) : Nat { @(`adapton(`counts)(c)) };
+  let peekN = func(c : Symbol) : Nat { switch (A.peek(c)) { case (?n) n; case _ 0 } };
+  A.reset();
+''' + setcell + '''  let size = ''' + str(size) + '''; let k = ''' + str(k) + ''';
+  let raw = R.generateRandomInput(10, size);
+  let array = ''' + ('M.stickyInput(raw)' if STICKY else 'raw') + ''';
+  let rootAt = do {
+    var i = 1; var best = 1; var bestLevel = 0;
+    while (i < size) { let l = prim "symbolLevel" (raw[i].0); if (l > bestLevel) { bestLevel := l; best := i }; i += 1 };
+    best
+  };
+  let chunks = M.chunkInput(array, k);
+  let list_ = `ListFromArray := thunk { do within space `inputList { List.fromIter(chunks.vals()) } };
+  let list = force list_;
+  let tree_ = `LevelTreeFromList := thunk { do within space `inputTree { M.fromList(list) } };
+  let sorted_ = `Sorted := thunk { do within space `mergeSort { M.chunkTreeSort_(force tree_, k) } };
+  let output_ = `Output := thunk { M.chunkStreamVals(force (force sorted_), []) };
+  let ok0 = (force output_) == prim "arraySort" (vals(raw, 0, []));
+  let built = A.Native.size(A.Native.nodeValsNow());
+  let cellsOut = M.chunkStreamCells(force (force sorted_), 0);
+  let one = func(p : Nat) : Text {
+    let s = ''' + ('M.stickySymbol(raw[p].0)' if STICKY else 'raw[p].0') + ''';
+    A.scratch(thunk {
+      let m0 = count(`forceBeginCacheMiss); let r0 = count(`reevaluations); let e0 = peekN(`chunkElements); let g0 = peekN(`chunkMerged);
+      M.chunkRemove(list!.next, s);
+      let got = force output_;
+      debug_show((count(`forceBeginCacheMiss) - m0, count(`reevaluations) - r0, peekN(`chunkElements) - e0, peekN(`chunkMerged) - g0))
+        # (if (got == without(raw, raw[p].0, 0, [])) "" else "WRONG")
+    })
+  };
+  var out = "chunks " # debug_show(chunks.size()) # " cells " # debug_show(cellsOut) # " nodes " # debug_show(built) # (if ok0 "" else " WRONG")
+    # " root " # debug_show(rootAt) # ":" # one(rootAt);''' + "".join(f'''
+  out := out # " " # debug_show({p}) # ":" # one({p});''' for p in positions) + '''
+  out
+}''')
