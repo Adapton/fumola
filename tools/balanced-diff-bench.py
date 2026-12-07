@@ -6,9 +6,9 @@ import sys
 #   python3 tools/balanced-diff-bench.py <strategy> <size> [position] > /tmp/x.fumola
 strategy, size = sys.argv[1], sys.argv[2]
 pos = sys.argv[3] if len(sys.argv) > 3 else None
-setcell = {"inductive": "", "cartesian": "    let _ = `lazyMergeSort(`strategy) := #cartesian;\n", "balanced": ""}[strategy]
+setcell = {"inductive": "", "cartesian": "    let _ = `lazyMergeSort(`strategy) := #cartesian;\n", "balanced": "", "balanced-cartesian": "    let _ = `lazyMergeSort(`strategy) := #cartesian;\n"}[strategy]
 sortline = ("    let n = switch remove { case null size; case _ size - 1 };\n"
-            "    let sorted_ = do within space `mergeSort { M.balancedMergeSort_(list, n) };\n") if strategy == "balanced" else \
+            "    let sorted_ = do within space `mergeSort { M.balancedMergeSort_(list, n) };\n") if strategy.startswith("balanced") else \
            "    let sorted_ = do within space `mergeSort { M.lazyMergeSort_(tree) };\n"
 which = f"{pos}" if pos else "rootOf"
 print('''import A "fumola/system/adapton";

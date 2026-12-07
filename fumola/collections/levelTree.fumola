@@ -928,6 +928,146 @@ module {
     }
   };
 
+  /// A sorted sequence as a treap over its elements, each child a named thunk (^report(85), ^ticket(990); Matthew, 2026-12-07:
+  /// "I want to know more about the Treap approach --- please try it").
+  ///
+  ///    The key is the element, then its symbol (elements repeat); the priority is the symbol's level, ties going to the later
+  /// key, as a level tree's ties go rightmost. So the shape, once forced, is a function of the set of elements alone: the
+  /// same set sorted by any route gives the same tree. Lazy, unlike `eagerMergeSort`: a union computes its root and leaves both
+  /// children as thunks, so a demand for the first k elements forces the left spines it needs and no more.
+  public type TreapNode<X> = { element : X; symbol : Symbol; level : Nat; left : Treap_<X>; right : Treap_<X> };
+  public type Treap<X> = ?TreapNode<X>;
+  public type Treap_<X> = Pointer<Thunk<Treap<X>>>;
+
+  // (x, xs) sorts before (y, ys)
+  func keyBefore<X>(x : X, xs : Symbol, y : X, ys : Symbol) : Bool {
+    if (x < y) true else if (y < x) false else Prim.symbolHash(xs) < Prim.symbolHash(ys)
+  };
+
+  func outranks<X>(a : TreapNode<X>, b : TreapNode<X>) : Bool {
+    a.level > b.level or (a.level == b.level and keyBefore(b.element, b.symbol, a.element, a.symbol))
+  };
+
+  /// Divide a treap at a key: the elements before it, and the rest. Along one path, forcing the roots on it; each node copied
+  /// is named by the split's tag and its own symbol, its new child a thunk of what the path below gave.
+  func treapSplit<X>(tag : Symbol, t : Treap<X>, k : X, ks : Symbol) : (Treap<X>, Treap<X>) {
+    switch t {
+      case null (null, null);
+      case (?r) {
+        if (keyBefore(r.element, r.symbol, k, ks)) {
+          let (lo, hi) = treapSplit(tag, force(r.right), k, ks);
+          (?{ element = r.element; symbol = r.symbol; level = r.level; left = r.left;
+              right = `splitLo(tag)(r.symbol) := thunk { lo } }, hi)
+        } else {
+          let (lo, hi) = treapSplit(tag, force(r.left), k, ks);
+          (lo, ?{ element = r.element; symbol = r.symbol; level = r.level;
+                  left = `splitHi(tag)(r.symbol) := thunk { hi }; right = r.right })
+        }
+      };
+    }
+  };
+
+  /// The union of two treaps, `a` holding the earlier part of the input. The root that outranks the other roots the result;
+  /// the other treap is split at its key, and each side's union is a thunk named by the pair of roots compared, `a`'s first:
+  /// the cartesian naming, which no other union in the sort can claim and an edit elsewhere does not move.
+  public func treapUnion<X>(a : Treap<X>, b : Treap<X>) : Treap<X> {
+    switch (a, b) {
+      case (null, _) b;
+      case (_, null) a;
+      case (?ra, ?rb) {
+        let tag = (ra.symbol)(rb.symbol);
+        if (outranks(ra, rb)) {
+          let (lo, hi) = treapSplit(tag, b, ra.element, ra.symbol);
+          ?{ element = ra.element; symbol = ra.symbol; level = ra.level;
+             left = `unionL(tag) := thunk { treapUnion(force(ra.left), lo) };
+             right = `unionR(tag) := thunk { treapUnion(force(ra.right), hi) } }
+        } else {
+          let (lo, hi) = treapSplit(tag, a, rb.element, rb.symbol);
+          ?{ element = rb.element; symbol = rb.symbol; level = rb.level;
+             left = `unionL(tag) := thunk { treapUnion(lo, force(rb.left)) };
+             right = `unionR(tag) := thunk { treapUnion(hi, force(rb.right)) } }
+        }
+      };
+    }
+  };
+
+  /// Sort by treap unions up the input's level tree (the division `lazyMergeSort_` uses; the unions are named by pairs).
+  public func lazyTreapSort_<X>(t : ?SeqTree_<X>) : Treap_<X> {
+    let nilTreap = `(nilTreap) := thunk { null };
+    if (t == null) { return nilTreap };
+    `treapResult := thunk {
+      reduce_(
+        t!,
+        null,
+        func(symbol : Symbol, element : X) : Treap<X> {
+          ?{ element; symbol; level = Prim.symbolLevel(symbol); left = nilTreap; right = nilTreap }
+        },
+        func(symbol : Symbol, l : Treap<X>, r : Treap<X>) : Treap<X> { treapUnion(l, r) }
+      )
+    }
+  };
+
+  /// Sort by treap unions, the input divided by the balanced cut (`balancedMergeSort_`'s: the highest gap in each run's
+  /// middle third).
+  public func balancedTreapSort_<X>(xs : List.List<X>, n : Nat) : Treap_<X> {
+    let nilTreap = `(nilTreap) := thunk { null };
+    `balancedTreapResult := thunk { balancedTreapRun(xs, n, nilTreap) }
+  };
+
+  func balancedTreapRun<X>(xs : List.List<X>, n : Nat, nilTreap : Treap_<X>) : Treap<X> {
+    switch xs {
+      case null null;
+      case (?c) {
+        if (n <= 1) { return ?{ element = c.element; symbol = c.symbol; level = Prim.symbolLevel(c.symbol); left = nilTreap; right = nilTreap } };
+        let (best, bestCell, cutSym) = balancedCut(c.next, c.symbol, n);
+        let left = force (cutSym(`TL) := thunk { balancedTreapRun(xs, best, nilTreap) });
+        let right = force (cutSym(`TR) := thunk { balancedTreapRun(bestCell, n - best, nilTreap) });
+        treapUnion(left, right)
+      };
+    }
+  };
+
+  /// The elements of a treap in order, forcing all of it: (element, symbol) pairs.
+  public func treapToArray<X>(t : Treap<X>) : [(Symbol, X)] {
+    switch t {
+      case null [];
+      case (?r) { treapToArray(force(r.left)) # [(r.symbol, r.element)] # treapToArray(force(r.right)) };
+    }
+  };
+
+  /// Force the first k elements of a treap, in order, as a demand-driven consumer would; the count forced.
+  public func treapTakeN<X>(t : Treap<X>, k : Nat) : Nat {
+    if (k == 0) { return 0 };
+    switch t {
+      case null 0;
+      case (?r) {
+        let l = treapTakeN(force(r.left), k);
+        if (l >= k) { return l };
+        let m = l + 1;
+        if (m >= k) { return m };
+        m + treapTakeN(force(r.right), k - m)
+      };
+    }
+  };
+
+  #[test]
+  public func testTreapSort() {
+    var size = 1;
+    while (size <= 40) {
+      let xs = R.generateRandomInput(10, size);
+      let t = fromArray(xs);
+      let got = treapToArray(force(lazyTreapSort_(t)));
+      assert (got.size() == size);
+      var i = 1;
+      while (i < got.size()) { assert (got[i - 1].1 <= got[i].1); i += 1 };
+      let got2 = treapToArray(force(balancedTreapSort_(List.fromIter(xs.vals()), size)));
+      assert (got2.size() == size);
+      i := 0;
+      while (i < got.size()) { assert (got[i].0 == got2[i].0); i += 1 };
+      size += 7
+    };
+  };
+
   public func intoArray<X>(tree : ?SeqTree_<X>) : [(Symbol, X)] {
     if (tree == null) { return [] };
     reduceUp(@(tree!), [], func(s,x){[(s,x)]}, func(_,l,r){l # r})
