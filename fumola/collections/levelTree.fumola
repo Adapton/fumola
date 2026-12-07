@@ -868,6 +868,54 @@ module {
     }
   };
 
+  /// mergeSort by a balanced split (^report(85), ^ticket(990); Matthew, 2026-12-07: "introduce an intermediary inductive step for
+  /// mergeSort ... we first splitBalanced into a left and right, where the left and right have roughly the same size").
+  ///
+  ///    A subproblem is a run of the input list: its first cell and its length. It is cut at the highest gap in its middle third
+  /// (the gap before a position carries the level of that position's symbol, as in a level tree; of equal levels the rightmost
+  /// wins), so each side holds a third at least, and the cut is the contents' choice: an edit elsewhere leaves it on the same gap.
+  /// Each side's sort is named by the cut's symbol and the side, and the merge runs within the cut's space. A thunk closes over
+  /// its run's first cell and its length only, never the whole input.
+  public func balancedMergeSort_<X>(xs : List.List<X>, n : Nat) : LazyList_<X> {
+    let nilList = `(nilList) := thunk { null };
+    `balancedResult := thunk { balancedSortRun(xs, n, nilList) }
+  };
+
+  func balancedSortRun<X>(xs : List.List<X>, n : Nat, nilList : LazyList_<X>) : LazyList<X> {
+    switch xs {
+      case null null;
+      case (?c) {
+        if (n <= 1) { return ?{ symbol = c.symbol; element = c.element; next = nilList } };
+        let t = n / 3;
+        let lo = if (t < 1) 1 else t;
+        let hi = if (t < 1) n - 1 else n - t;
+        var i = 1;
+        var cell = @(c.next);
+        var best = lo;
+        var bestLevel = 0;
+        var found = false;
+        var bestCell = cell;
+        var cutSym = c.symbol;
+        while (i <= hi) {
+          switch cell {
+            case null { i := hi + 1 };
+            case (?d) {
+              if (i >= lo) {
+                let l = Prim.symbolLevel(d.symbol);
+                if (not found or l >= bestLevel) { found := true; best := i; bestLevel := l; bestCell := cell; cutSym := d.symbol };
+              };
+              i := i + 1;
+              if (i <= hi) { cell := @(d.next) };
+            };
+          }
+        };
+        let left = force (cutSym(`L) := thunk { balancedSortRun(xs, best, nilList) });
+        let right = force (cutSym(`R) := thunk { balancedSortRun(bestCell, n - best, nilList) });
+        do within space (cutSym) { LazyList.mergeInductive(left, right) }
+      };
+    }
+  };
+
   public func intoArray<X>(tree : ?SeqTree_<X>) : [(Symbol, X)] {
     if (tree == null) { return [] };
     reduceUp(@(tree!), [], func(s,x){[(s,x)]}, func(_,l,r){l # r})
