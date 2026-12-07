@@ -16,7 +16,9 @@ setcell = "    let _ = `lazyMergeSort(`strategy) := #cartesian;\n" if strategy i
 # inserting a sticky element (its placeholder and itself), read in reverse.
 STICKY = os.environ.get("STICKY")
 if STICKY: setcell += f"    M.setStickyLevel({int(STICKY)});\n"
-NLINE = ("    let n = switch remove { case null array.size(); case _ array.size() - 1 };\n" if STICKY
+NLINE = (("    let n = switch remove { case null array.size(); case (?r) { if (M.isSticky(r)) array.size() - 2 else array.size() - 1 } };\n"
+          if os.environ.get("PLACEHOLDER") == "gone" else
+          "    let n = switch remove { case null array.size(); case _ array.size() - 1 };\n") if STICKY
          else "    let n = switch remove { case null size; case _ size - 1 };\n")
 if strategy in ("balanced", "balanced-cartesian"):
     sortline = (NLINE +
