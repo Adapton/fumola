@@ -881,37 +881,49 @@ module {
     `balancedResult := thunk { balancedSortRun(xs, n, nilList) }
   };
 
+  // (the cut of a run of n >= 2 cells, the first's symbol and next given: the position, the cell there and its symbol. A scan
+  // by recursion, no var: the best gap so far, with its level, rides along; ties go right. It reads no cell past the window)
+  func balancedCut<X>(next : List.List_<X>, first : Symbol, n : Nat) : (Nat, List.List<X>, Symbol) {
+    let t = n / 3;
+    let lo = if (t < 1) 1 else t;
+    let hi = if (t < 1) n - 1 else n - t;
+    switch (cutScan(@(next), 1, lo, hi, null)) {
+      case (?(best, cell, sym, _)) (best, cell, sym);
+      case null (lo, @(next), first);
+    }
+  };
+
+  func cutScan<X>(cell : List.List<X>, i : Nat, lo : Nat, hi : Nat, best : ?(Nat, List.List<X>, Symbol, Nat)) : ?(Nat, List.List<X>, Symbol, Nat) {
+    if (i > hi) { return best };
+    switch cell {
+      case null best;
+      case (?d) {
+        let here = if (i < lo) best else {
+          let l = Prim.symbolLevel(d.symbol);
+          switch best {
+            case (?(_, _, _, bestLevel)) { if (l >= bestLevel) ?(i, cell, d.symbol, l) else best };
+            case null ?(i, cell, d.symbol, l);
+          }
+        };
+        if (i + 1 > hi) here else cutScan(@(d.next), i + 1, lo, hi, here)
+      };
+    }
+  };
+
   func balancedSortRun<X>(xs : List.List<X>, n : Nat, nilList : LazyList_<X>) : LazyList<X> {
     switch xs {
       case null null;
       case (?c) {
         if (n <= 1) { return ?{ symbol = c.symbol; element = c.element; next = nilList } };
-        let t = n / 3;
-        let lo = if (t < 1) 1 else t;
-        let hi = if (t < 1) n - 1 else n - t;
-        var i = 1;
-        var cell = @(c.next);
-        var best = lo;
-        var bestLevel = 0;
-        var found = false;
-        var bestCell = cell;
-        var cutSym = c.symbol;
-        while (i <= hi) {
-          switch cell {
-            case null { i := hi + 1 };
-            case (?d) {
-              if (i >= lo) {
-                let l = Prim.symbolLevel(d.symbol);
-                if (not found or l >= bestLevel) { found := true; best := i; bestLevel := l; bestCell := cell; cutSym := d.symbol };
-              };
-              i := i + 1;
-              if (i <= hi) { cell := @(d.next) };
-            };
-          }
-        };
+        let (best, bestCell, cutSym) = balancedCut(c.next, c.symbol, n);
         let left = force (cutSym(`L) := thunk { balancedSortRun(xs, best, nilList) });
         let right = force (cutSym(`R) := thunk { balancedSortRun(bestCell, n - best, nilList) });
-        do within space (cutSym) { LazyList.mergeInductive(left, right) }
+        // (cartesian when the strategy cell says so: each merge cell named by the pair compared, no space; else inductive within
+        // the cut's space, which renames the whole merge when the cut's own symbol is the one edited)
+        switch (mergeStrategy()) {
+          case (#cartesian) LazyList.mergeCartesian(left, right);
+          case _ { do within space (cutSym) { LazyList.mergeInductive(left, right) } };
+        }
       };
     }
   };
