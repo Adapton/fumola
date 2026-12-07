@@ -9,7 +9,8 @@ import sys, random, os
 # balanced sorts are not here: they take the input's length as an argument, fixed when they are built, and a length kept up
 # to date is a fold over the input that a removal re-walks.
 # STICKY=L: sticky ancestors (^ticket(992)), as in tools/sort-diff-sweep.py.
-# Each removal reports (misses, reevaluations, hits, edgesAligned, signalings): misses are thunks evaluated afresh (put again
+# The line starts with the graph's size after the build (nodes) and the input's cells (elements plus placeholders).
+# Each removal reports (misses, reevaluations, hits, edgesAligned, signalings, elements sorted in chunks): misses are thunks evaluated afresh (put again
 # with a new body, or new), reevaluations are repairs that could not realign; together, the work redone.
 strategy, size, count = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 STICKY = os.environ.get("STICKY")
@@ -17,13 +18,16 @@ rng = random.Random(7)
 if count.startswith("at:"): positions = [int(p) for p in count[3:].split(",")]
 elif count == "all": positions = list(range(2, size + 1))
 else: positions = sorted(rng.sample(range(2, size + 1), int(count)))
-setcell = "  let _ = `lazyMergeSort(`strategy) := #cartesian;\n" if strategy == "cartesian" else ""
+setcell = "  let _ = `lazyMergeSort(`strategy) := #cartesian;\n" if strategy in ("cartesian", "chunked-cartesian") else ""
 if STICKY: setcell += f"  M.setStickyLevel({int(STICKY)});\n"
 sort, vals = {
     "inductive": ("M.lazyMergeSort_(force tree_)", "lazyVals(LazyList.takeN_(sorted, size).0, 0, [])"),
     "cartesian": ("M.lazyMergeSort_(force tree_)", "lazyVals(LazyList.takeN_(sorted, size).0, 0, [])"),
     "treap": ("M.lazyTreapSort_(force tree_)", "pairVals(M.treapToArray(force sorted), 0, [])"),
     "eager": ("M.eagerMergeSort(force tree_)", "pairVals(M.intoArray(sorted), 0, [])"),
+    # ^ticket(996): CHUNK=K, subtrees below level K sorted as one chunk (levelTree.chunkedMergeSort_)
+    "chunked-inductive": (f"M.chunkedMergeSort_(force tree_, {int(os.environ.get('CHUNK', '0'))})", "lazyVals(LazyList.takeN_(sorted, size).0, 0, [])"),
+    "chunked-cartesian": (f"M.chunkedMergeSort_(force tree_, {int(os.environ.get('CHUNK', '0'))})", "lazyVals(LazyList.takeN_(sorted, size).0, 0, [])"),
 }[strategy]
 own = "M.stickySymbol(p)" if STICKY else "p"
 print('''import A "fumola/system/adapton";
@@ -60,10 +64,13 @@ do {
   let _ = force output_;
   // (a counter, read with @ as levelTree's realignCounts reads it; the edge it records is discarded with the scratch)
   let count = func(c : Symbol) : Nat { @(`adapton(`counts)(c)) };
+  // (^ticket(996) the elements chunks sorted, a counter peeked, so reading it records no edge)
+  let chunked = func() : Nat { switch (A.peek(`chunkElements)) { case (?n) n; case _ 0 } };
+  let chunkCount = func() : Nat { switch (A.peek(`chunks)) { case (?n) n; case _ 0 } };
   let one = func(p : Symbol) : Text {
     A.scratch(thunk {
       let m0 = count(`forceBeginCacheMiss); let r0 = count(`reevaluations); let h0 = count(`forceBeginCacheHit);
-      let a0 = count(`edgesAligned); let s0 = count(`signalings);
+      let a0 = count(`edgesAligned); let s0 = count(`signalings); let e0 = chunked(); let c0 = chunkCount();
       do ? {
         let editor = List.Edit.cursor(list!.next);
         let editor = List.Edit.gotoSymbol(editor, ''' + own + ''')!;
@@ -72,10 +79,12 @@ do {
       let got = force output_;
       let ok = got == expected(raw, p, 0, []);
       debug_show((count(`forceBeginCacheMiss) - m0, count(`reevaluations) - r0, count(`forceBeginCacheHit) - h0,
-                  count(`edgesAligned) - a0, count(`signalings) - s0)) # (if ok "" else "WRONG")
+                  count(`edgesAligned) - a0, count(`signalings) - s0, chunked() - e0, chunkCount() - c0)) # (if ok "" else "WRONG")
     })
   };
-  var out = "root " # debug_show(rootOf) # ":" # one(rootOf);''' + "".join(f'''
+  // (the graph a run from scratch builds, in nodes, and the input's cells: elements plus placeholders)
+  let built = A.Native.size(A.Native.nodeValsNow());
+  var out = "nodes " # debug_show(built) # " cells " # debug_show(array.size()) # " root " # debug_show(rootOf) # ":" # one(rootOf);''' + "".join(f'''
   out := out # " " # debug_show({p}) # ":" # one({p});''' for p in positions) + '''
   out
 }''')

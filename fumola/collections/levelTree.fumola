@@ -1,6 +1,7 @@
 import pureList "pureList";
 import List "List";
 import LazyList "LazyList";
+import Counters "Counters";
 import R "randomInput";
 import A "../system/adapton";
 import Map "hashMap";
@@ -864,6 +865,98 @@ module {
               }
             }
           )
+        };
+    }
+  };
+
+  /// Granularity control, or chunking (^ticket(996); Matthew, 2026-12-07: "the challenge for this approach is getting coarse
+  /// grained DCGs to be stable for small changes"; "the chunks represent decisions about coarse vs fine-grained DCGs").
+  ///
+  ///    `reduce_`, but a subtree whose gaps are all below level `k` is one chunk: no binary node below it gets a cell of its
+  /// own, and its elements are handed to `chunk` together, in order. A level tree is a treap over its gaps, so a subtree's
+  /// root carries its highest gap, and the test is that one level. `k` counts in the level's first geometric sample, as
+  /// `setStickyLevel` does: a level packs four samples, the first above 2^18, so the test is `level < k * 262144`. The chunk is named by that root's symbol, its highest
+  /// gap, so removing any other element of it keeps the name; the boundaries are the contents' choice, as the tree's are.
+  /// With `k` = 0 no binary node is below it, and this is `reduce_` with each element a chunk of one.
+  public func reduceChunked_<X,Y>(
+        t : LevelTree_<X>,
+        k : Nat,
+        empty : Y,
+        chunk : (Symbol, [(Symbol, X)]) -> Y,
+        binary : (Symbol, Y, Y) -> Y) : Y
+  {
+    switch (@ t) {
+      case (#empty) empty;
+      case (#element(e)) chunk(e.symbol, [(e.symbol, e.element)]);
+      case (#binary(b)) {
+        if (b.level < k * 262144) {
+          chunk(b.symbol, chunkElements(t, []))
+        } else {
+          let recLeft = force(`recLeft(b.symbol) := thunk {
+            reduceChunked_(b.left, k, empty, chunk, binary)
+          });
+          let recRight = force(`recRight(b.symbol) := thunk {
+            reduceChunked_(b.right, k, empty, chunk, binary)
+          });
+          binary(b.symbol, recLeft, recRight)
+        }
+      };
+    }
+  };
+
+  /// A subtree's elements, in order, after `acc`.
+  func chunkElements<X>(t : LevelTree_<X>, acc : [(Symbol, X)]) : [(Symbol, X)] {
+    switch (@ t) {
+      case (#empty) acc;
+      case (#element(e)) acc # [(e.symbol, e.element)];
+      case (#binary(b)) chunkElements(b.right, chunkElements(b.left, acc));
+    }
+  };
+
+  /// A chunk sorted in one step, by `arraySort` on (element, symbol), as a lazy list. Its cells' continuations are named by
+  /// their elements' symbols in the chunk's own space, so the list a chunk makes is apart from the merges' cells.
+  func sortedChunk<X>(name : Symbol, elems : [(Symbol, X)], nilList : LazyList_<X>) : LazyList<X> {
+    Counters.add(`chunkElements, elems.size());
+    Counters.inc(`chunks);
+    let keyed = chunkKeyed(elems, 0, []);
+    let sorted = prim "arraySort" keyed;
+    do within space (`chunk(name)) { chunkList(sorted, 0, nilList) }
+  };
+  func chunkKeyed<X>(elems : [(Symbol, X)], i : Nat, acc : [(X, Symbol)]) : [(X, Symbol)] {
+    if (i >= elems.size()) acc else chunkKeyed(elems, i + 1, acc # [(elems[i].1, elems[i].0)])
+  };
+  func chunkList<X>(sorted : [(X, Symbol)], i : Nat, nilList : LazyList_<X>) : LazyList<X> {
+    if (i >= sorted.size()) null
+    else if (i + 1 >= sorted.size()) ?{ element = sorted[i].0; symbol = sorted[i].1; next = nilList }
+    else ?{
+      element = sorted[i].0;
+      symbol = sorted[i].1;
+      next = sorted[i].1 := thunk { chunkList(sorted, i + 1, nilList) }
+    }
+  };
+
+  /// `lazyMergeSort_` with chunks of level below `k` (^ticket(996)): inductive or cartesian, as the strategy cell says.
+  /// Written apart from `lazyMergeSort_` so that its thunks, which close over `k`, are none of that program's.
+  public func chunkedMergeSort_<X>(t : ?SeqTree_<X>, k : Nat) : LazyList_<X> {
+    let nilList = `(nilList) := thunk { null };
+    if (t == null) { return nilList };
+    let chunk = func(name : Symbol, elems : [(Symbol, X)]) : LazyList<X> { sortedChunk(name, elems, nilList) };
+    switch (mergeStrategy()) {
+      case (#cartesian)
+        `result := thunk {
+          reduceChunked_(t!, k, null, chunk,
+            func(symbol:Symbol, xs:LazyList<X>, ys:LazyList<X>) : LazyList<X> {
+              LazyList.mergeCartesian(xs, ys)
+            })
+        };
+      case _
+        `result := thunk {
+          reduceChunked_(t!, k, null, chunk,
+            func(symbol:Symbol, xs:LazyList<X>, ys:LazyList<X>) : LazyList<X> {
+              do within space (`merge-symbol) {
+                LazyList.mergeInductive(xs, ys)
+              }
+            })
         };
     }
   };
