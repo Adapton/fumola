@@ -3,12 +3,12 @@ import sys, random
 # then one run per removal, each diffed against the first by tools/balanced-diff-bench.py's measure: (equal, notEqual, onlyLeft,
 # onlyRight) over the nodes of the two runs. "root" is the symbol of the highest-level gap; the rest are positions drawn at random
 # (a fixed seed), which knows nothing of the levels, so their mean is the expected cost of an edit made without regard to the hash.
-#   python3 tools/sort-diff-sweep.py <strategy> <size> <count> [seed] > /tmp/x.fumola
+#   python3 tools/sort-diff-sweep.py <strategy> <size> <count | at:p,q,...> [seed] > /tmp/x.fumola
 # strategy: treap, balanced-treap (lazyTreapSort_, balancedTreapSort_: lazy treap unions named by the pair of roots), inductive, cartesian (lazyMergeSort_), balanced, balanced-cartesian (balancedMergeSort_), eager (eagerMergeSort:
 # merges are treap unions, appendSorted, and the sorted result is the canonical level tree of the sorted sequence)
-strategy, size, count = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+strategy, size, count = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 rng = random.Random(int(sys.argv[4]) if len(sys.argv) > 4 else 7)
-positions = sorted(rng.sample(range(2, size + 1), count))
+positions = [int(p) for p in count[3:].split(",")] if count.startswith("at:") else sorted(rng.sample(range(2, size + 1), int(count)))
 setcell = "    let _ = `lazyMergeSort(`strategy) := #cartesian;\n" if strategy in ("cartesian", "balanced-cartesian") else ""
 if strategy in ("balanced", "balanced-cartesian"):
     sortline = ("    let n = switch remove { case null size; case _ size - 1 };\n"
