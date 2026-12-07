@@ -77,6 +77,12 @@ pub fn call_prim_function<A: Active>(
                 type_mismatch!(file!(), line!())
             }
         }
+        ArrayPushBack => array::push_back(active, args),
+        ArrayPopBack => array::pop_back(active, args),
+        ArraySplitAt => array::split_at(active, args),
+        ArraySlice => array::slice(active, args),
+        ArrayConcat => array::concat(active, args),
+        ArraySort => array::sort(active, args),
         SymbolLevel => {
             if let Ok(symbol) = args.as_ref().into_sym_or(()) {
                 //let level = geometric_levels::<4>(hash);
@@ -558,6 +564,130 @@ mod collection {
             } else {
                 type_mismatch!(file!(), line!())
             }
+        }
+    }
+}
+
+/// Arrays as the persistent vectors they are (`im_rc::Vector`, a relaxed radix-balanced tree): pushing and popping at the
+/// back, splitting, slicing and concatenating each cost O(log n) and share the rest, so a chunk of a sequence (Fumola#117) or a
+/// subproblem of a sort (^ticket(990)) is cut and joined without copying. The sort is a stable sort by the order `<=` has (Nat,
+/// Int, symbols, booleans, and tuples of these, component by component), so a chunk of (element, symbol) pairs sorts by its
+/// elements, its symbols breaking ties.
+mod array {
+    use super::*;
+    use fumola_syntax::shared::Share;
+    use crate::value::usize_from_biguint;
+    use std::cmp::Ordering;
+
+    fn args_n(args: Value_, n: usize) -> Option<Vec<Value_>> {
+        crate::vm_match::pattern_matches_temps(&crate::vm_match::pattern::temps(n as u16), args)
+    }
+    fn index(v: &Value_) -> Result<usize, Interruption> {
+        match v.get() {
+            Value::Nat(n) => usize_from_biguint(&n),
+            _ => type_mismatch!(file!(), line!()),
+        }
+    }
+    fn answer<A: Active>(active: &mut A, v: Value) -> Result<Step, Interruption> {
+        *active.cont() = cont_value(v);
+        Ok(Step {})
+    }
+
+    pub fn push_back<A: Active>(active: &mut A, args: Value_) -> Result<Step, Interruption> {
+        let a = args_n(args, 2).ok_or_else(|| type_mismatch_!(file!(), line!()))?;
+        if let Value::Array(m, mut vs) = a[0].get() {
+            vs.push_back(a[1].fast_clone());
+            answer(active, Value::Array(m, vs))
+        } else {
+            type_mismatch!(file!(), line!())
+        }
+    }
+
+    /// The array without its last element, and that element: `(rest, last)`; an empty array has none (index out of bounds),
+    /// as `List.Edit.previous`, which asks only when there is one, expects.
+    pub fn pop_back<A: Active>(active: &mut A, args: Value_) -> Result<Step, Interruption> {
+        if let Value::Array(m, mut vs) = args.get() {
+            let last = vs.pop_back().ok_or(Interruption::IndexOutOfBounds)?;
+            answer(active, Value::Tuple(im_rc::vector![Value::Array(m, vs).share(), last]))
+        } else {
+            type_mismatch!(file!(), line!())
+        }
+    }
+
+    /// `(a, i)`: the first i elements, and the rest.
+    pub fn split_at<A: Active>(active: &mut A, args: Value_) -> Result<Step, Interruption> {
+        let a = args_n(args, 2).ok_or_else(|| type_mismatch_!(file!(), line!()))?;
+        let i = index(&a[1])?;
+        if let Value::Array(m, mut left) = a[0].get() {
+            if i > left.len() {
+                return Err(Interruption::IndexOutOfBounds);
+            }
+            let right = left.split_off(i);
+            answer(active, Value::Tuple(im_rc::vector![Value::Array(m.clone(), left).share(), Value::Array(m, right).share()]))
+        } else {
+            type_mismatch!(file!(), line!())
+        }
+    }
+
+    /// `(a, lo, hi)`: the elements from lo up to, not including, hi.
+    pub fn slice<A: Active>(active: &mut A, args: Value_) -> Result<Step, Interruption> {
+        let a = args_n(args, 3).ok_or_else(|| type_mismatch_!(file!(), line!()))?;
+        let (lo, hi) = (index(&a[1])?, index(&a[2])?);
+        if let Value::Array(m, mut vs) = a[0].get() {
+            if lo > hi || hi > vs.len() {
+                return Err(Interruption::IndexOutOfBounds);
+            }
+            let _ = vs.split_off(hi);
+            let mid = vs.split_off(lo);
+            answer(active, Value::Array(m, mid))
+        } else {
+            type_mismatch!(file!(), line!())
+        }
+    }
+
+    /// `(a, b)`: a's elements, then b's.
+    pub fn concat<A: Active>(active: &mut A, args: Value_) -> Result<Step, Interruption> {
+        let a = args_n(args, 2).ok_or_else(|| type_mismatch_!(file!(), line!()))?;
+        match (a[0].get(), a[1].get()) {
+            (Value::Array(m, mut left), Value::Array(_, right)) => {
+                left.append(right);
+                answer(active, Value::Array(m, left))
+            }
+            _ => type_mismatch!(file!(), line!()),
+        }
+    }
+
+    fn cmp(a: &Value, b: &Value) -> Option<Ordering> {
+        match (a, b) {
+            (Value::Nat(x), Value::Nat(y)) => Some(x.cmp(y)),
+            (Value::Int(x), Value::Int(y)) => Some(x.cmp(y)),
+            (Value::Bool(x), Value::Bool(y)) => Some(x.cmp(y)),
+            (Value::Symbol(x), Value::Symbol(y)) => x.partial_cmp(y),
+            (Value::Tuple(xs), Value::Tuple(ys)) => {
+                for (x, y) in xs.iter().zip(ys.iter()) {
+                    match cmp(&x.get(), &y.get())? {
+                        Ordering::Equal => continue,
+                        o => return Some(o),
+                    }
+                }
+                Some(xs.len().cmp(&ys.len()))
+            }
+            _ => None,
+        }
+    }
+
+    /// The array sorted (stably) by the order `<=` has; an element that order does not cover is a type mismatch.
+    pub fn sort<A: Active>(active: &mut A, args: Value_) -> Result<Step, Interruption> {
+        if let Value::Array(m, vs) = args.get() {
+            let mut items: Vec<(Value, Value_)> = vs.iter().map(|v| (v.get(), v.fast_clone())).collect();
+            let mut bad = false;
+            items.sort_by(|(x, _), (y, _)| cmp(x, y).unwrap_or_else(|| { bad = true; Ordering::Equal }));
+            if bad {
+                type_mismatch!(file!(), line!());
+            }
+            answer(active, Value::Array(m, items.into_iter().map(|(_, v)| v).collect()))
+        } else {
+            type_mismatch!(file!(), line!())
         }
     }
 }
