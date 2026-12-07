@@ -914,7 +914,7 @@ module {
     switch xs {
       case null null;
       case (?c) {
-        if (n <= 1) { return ?{ symbol = c.symbol; element = c.element; next = nilList } };
+        if (n <= 1) { return if (isSticky(c.symbol)) null else ?{ symbol = c.symbol; element = c.element; next = nilList } };
         let (best, bestCell, cutSym) = balancedCut(c.next, c.symbol, n);
         let left = force (cutSym(`L) := thunk { balancedSortRun(xs, best, nilList) });
         let right = force (cutSym(`R) := thunk { balancedSortRun(bestCell, n - best, nilList) });
@@ -1018,7 +1018,7 @@ module {
     switch xs {
       case null null;
       case (?c) {
-        if (n <= 1) { return ?{ element = c.element; symbol = c.symbol; level = Prim.symbolLevel(c.symbol); left = nilTreap; right = nilTreap } };
+        if (n <= 1) { return if (isSticky(c.symbol)) null else ?{ element = c.element; symbol = c.symbol; level = Prim.symbolLevel(c.symbol); left = nilTreap; right = nilTreap } };
         let (best, bestCell, cutSym) = balancedCut(c.next, c.symbol, n);
         let left = force (cutSym(`TL) := thunk { balancedTreapRun(xs, best, nilTreap) });
         let right = force (cutSym(`TR) := thunk { balancedTreapRun(bestCell, n - best, nilTreap) });
@@ -1107,13 +1107,116 @@ module {
   };
 
 
+  /// Sticky ancestors (^ticket(992); Matthew, 2026-12-07: "how about this idea for our level trees --- 'sticky ancestors'").
+  ///
+  ///    Above a threshold, the sticky level, a gap's node stays when its element is removed. An element whose symbol S has a
+  /// sticky level enters the input as two cells: a placeholder carrying S, whose gap is the sticky node and whose leaf is
+  /// #empty, and the element itself, carrying the first of S(1), S(2), ... whose level is not sticky (application, not `-`:
+  /// on number symbols `-` is subtraction). Removing the element removes only its own cell; the placeholder, and with it
+  /// the sticky node, stays. So the top of the tree, every gap at the sticky level or above, changes only when an element
+  /// with a sticky symbol is inserted, never when one is removed; it depends on the elements ever present, not only on those
+  /// present now.
+  ///
+  ///    The threshold is the cell `levelTree(stickyLevel)`, read with `peek`, so choosing it records no dependency; absent,
+  /// nothing is sticky and every structure here is what it was. A level is four geometric samples packed six bits apiece,
+  /// the first in the top field, so a sticky level of L means a first sample of L or more: about 2^-L of the symbols.
+  func stickyThreshold() : ?Nat {
+    switch (A.peek(`levelTree(`stickyLevel))) { case (?n) ?n; case _ null }
+  };
+
+  /// Make gaps whose symbol's first geometric sample is `l` or more sticky, in what follows. Set it in every run compared.
+  public func setStickyLevel(l : Nat) {
+    let _ = `levelTree(`stickyLevel) := l * 262144;
+  };
+
+  /// A symbol is a placeholder's: its level is sticky.
+  public func isSticky(s : Symbol) : Bool {
+    switch (stickyThreshold()) { case (?h) Prim.symbolLevel(s) >= h; case null false }
+  };
+
+  /// The symbol an element's own cell carries: its own, or, when that is sticky, the first of S(1), S(2), ... that is not.
+  public func stickySymbol(s : Symbol) : Symbol {
+    if (isSticky(s)) deriveNormal(s, 1) else s
+  };
+
+  func deriveNormal(s : Symbol, k : Nat) : Symbol {
+    let d = s(k);
+    if (isSticky(d)) deriveNormal(s, k + 1) else d
+  };
+
+  /// The input with each sticky element split in two: its placeholder, then itself under its derived symbol.
+  public func stickyInput<X>(a : [(Symbol, X)]) : [(Symbol, X)] {
+    stickyInputFrom(a, 0, [])
+  };
+
+  func stickyInputFrom<X>(a : [(Symbol, X)], i : Nat, out : [(Symbol, X)]) : [(Symbol, X)] {
+    if (i >= a.size()) { return out };
+    let (s, x) = a[i];
+    stickyInputFrom(a, i + 1, if (isSticky(s)) (out # [(s, x), (stickySymbol(s), x)]) else (out # [(s, x)]))
+  };
+
+  /// A cell's leaf: #empty for a placeholder, else its element. The one place a leaf is made from a list.
+  func leafOf<X>(symbol : Symbol, element : X) : SeqTree_<X> {
+    if (isSticky(symbol)) { symbol-`element := #empty } else { symbol-`element := #element {symbol; element} }
+  };
+
+  /// With placeholders in the input, every sort still gives each element once, in order, and no placeholder; removing a
+  /// sticky element's own cell leaves the rest sorted; and with no sticky level the input is what it was.
+  #[test]
+  public func testStickyAncestors() {
+    for (size in [1, 5, 12, 26, 40].vals()) {
+      let xs = R.generateRandomInput(10, size);
+      A.reset();
+      assert (stickyInput(xs).size() == size);
+      A.reset();
+      setStickyLevel(2);
+      let input = stickyInput(xs);
+      let n = input.size();
+      // lazy merge sort over the level tree
+      let t = fromList(List.fromIter(input.vals()));
+      let (got, _) = LazyList.takeN_(lazyMergeSort_(t), n);
+      assert (got.size() == size);
+      var i = 1;
+      while (i < got.size()) { assert (got[i - 1].2 <= got[i].2); i += 1 };
+      // balanced, and the treap unions
+      A.reset();
+      setStickyLevel(2);
+      let (got2, _) = LazyList.takeN_(balancedMergeSort_(List.fromIter(input.vals()), n), n);
+      assert (got2.size() == size);
+      A.reset();
+      setStickyLevel(2);
+      assert (treapToArray(force(lazyTreapSort_(fromList(List.fromIter(input.vals()))))).size() == size);
+      A.reset();
+      setStickyLevel(2);
+      assert (treapToArray(force(balancedTreapSort_(List.fromIter(input.vals()), n))).size() == size);
+      // remove the first sticky element's own cell, keeping its placeholder
+      for ((sym, x) in xs.vals()) {
+        if (isSticky(sym)) {
+          A.reset();
+          setStickyLevel(2);
+          let own = stickySymbol(sym);
+          let list = List.fromIter(input.vals());
+          do ? {
+            let editor = List.Edit.cursor(list!.next);
+            let editor = List.Edit.gotoSymbol(editor, own)!;
+            List.Edit.remove(editor);
+          };
+          let (got3, _) = LazyList.takeN_(lazyMergeSort_(fromList(list)), n);
+          assert (got3.size() == size - 1);
+          return ();
+        }
+      };
+    };
+    A.reset();
+  };
+
   #[listing]
   public func fromList<X>(list : List<X>) : ?SeqTree_<X> {
     do ? {
       let {symbol; element; next} = list!;
       let level = Prim.symbolLevel symbol;
       let nilList = `(nilList) := null;
-      let (tree, nilList_) = fromListRec(next, symbol-`element := #element {symbol; element}, null, nilList);
+      let (tree, nilList_) = fromListRec(next, leafOf(symbol, element), null, nilList);
       assert (nilList == nilList_);
       tree
     }
@@ -1126,7 +1229,7 @@ module {
       case (?{symbol; element; next}) {
         let level = Prim.symbolLevel symbol;
         if (levelLte(level, parentLevel)) {
-          let rightLeft = symbol-`element := #element {symbol; element};
+          let rightLeft = leafOf(symbol, element);
           let (right, next) = force (symbol-`rec1 := thunk { fromListRec(next, rightLeft, ?level, nil) });
           let left = symbol-`binary := #binary {symbol; level; left; right};
           force ( symbol-`rec2 := thunk { fromListRec(next, left, parentLevel, nil) } );

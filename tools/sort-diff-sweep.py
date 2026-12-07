@@ -1,4 +1,4 @@
-import sys, random
+import sys, random, os
 # ^report(85) (^ticket(990)): change size over many removals at one input size. One run of the whole sort with nothing removed,
 # then one run per removal, each diffed against the first by tools/balanced-diff-bench.py's measure: (equal, notEqual, onlyLeft,
 # onlyRight) over the nodes of the two runs. "root" is the symbol of the highest-level gap; the rest are positions drawn at random
@@ -10,15 +10,22 @@ strategy, size, count = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 rng = random.Random(int(sys.argv[4]) if len(sys.argv) > 4 else 7)
 positions = [int(p) for p in count[3:].split(",")] if count.startswith("at:") else sorted(rng.sample(range(2, size + 1), int(count)))
 setcell = "    let _ = `lazyMergeSort(`strategy) := #cartesian;\n" if strategy in ("cartesian", "balanced-cartesian") else ""
+# STICKY=L: sticky ancestors (^ticket(992)), gaps whose symbol's first level sample is L or more stay when their element goes;
+# the input gets a placeholder before each sticky element, and a removal removes the element's own cell. Unset, the program
+# is exactly what it was.
+STICKY = os.environ.get("STICKY")
+if STICKY: setcell += f"    M.setStickyLevel({int(STICKY)});\n"
+NLINE = ("    let n = switch remove { case null array.size(); case _ array.size() - 1 };\n" if STICKY
+         else "    let n = switch remove { case null size; case _ size - 1 };\n")
 if strategy in ("balanced", "balanced-cartesian"):
-    sortline = ("    let n = switch remove { case null size; case _ size - 1 };\n"
+    sortline = (NLINE +
                 "    let sorted_ = do within space `mergeSort { M.balancedMergeSort_(list, n) };\n"
                 "    let _ = LazyList.takeN_(sorted_, size);\n")
 elif strategy == "treap":
     sortline = ("    let sorted_ = do within space `mergeSort { M.lazyTreapSort_(tree) };\n"
                 "    let _ = M.treapTakeN(force sorted_, size);\n")
 elif strategy == "balanced-treap":
-    sortline = ("    let n = switch remove { case null size; case _ size - 1 };\n"
+    sortline = (NLINE +
                 "    let sorted_ = do within space `mergeSort { M.balancedTreapSort_(list, n) };\n"
                 "    let _ = M.treapTakeN(force sorted_, size);\n")
 elif strategy == "eager":
@@ -47,14 +54,14 @@ do {
   };
   let run = func(remove : ?Symbol) {
     A.reset();
-''' + setcell + '''    let array = R.generateRandomInput(seed, size);
+''' + setcell + '''    let array = ''' + ('M.stickyInput(R.generateRandomInput(seed, size))' if STICKY else 'R.generateRandomInput(seed, size)') + ''';
     let list_ = `ListFromArray := thunk {
       do within space `inputList { List.fromIter(array.vals()) }
     };
     let list = force list_;
     do ? {
       let editor = List.Edit.cursor(list!.next);
-      let editor = List.Edit.gotoSymbol(editor, remove!)!;
+      let editor = List.Edit.gotoSymbol(editor, ''' + ('M.stickySymbol(remove!)' if STICKY else 'remove!') + ''')!;
       List.Edit.remove(editor);
     };
     let tree_ = `LevelTreeFromList := thunk {
