@@ -296,7 +296,12 @@ pub fn main(m: &super::Module) -> Result<Value_, String> {
     }).map(|_| ()))?;
     w(linker.func_wrap("fumola", "get", |mut c: Caller<'_, Host>, p: i64| -> wasmtime::Result<i64> {
         let h = c.data_mut();
-        let p = h.dec(p).into_adapton_pointer_or(()).map_err(|_| wasmtime::Error::msg("@ of something but a pointer"))?;
+        // a pointer, or a symbol, read as the pointer it names (Space::Symbol), as the interpreter's GetAdaptonPointer does
+        let v = h.dec(p);
+        let p = match &*v {
+            Value::Symbol(s) => fumola_semantics::adapton::Space::Symbol(s.clone()),
+            _ => v.into_adapton_pointer_or(()).map_err(|_| wasmtime::Error::msg("@ of something but a pointer or a symbol"))?,
+        };
         let v = h.graph.get_pointer(p).map_err(|e| wasmtime::Error::msg(format!("get: {:?}", e)))?;
         Ok(h.enc(v))
     }).map(|_| ()))?;
