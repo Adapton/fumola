@@ -43,3 +43,36 @@ fn m2_agrees_and_times() {
         assert_eq!(g[2], 1, "sorted after the removal");
     }
 }
+
+/// M3: the chunk-size continuum at 8,192 elements, from one element a chunk to a single chunk, the build and one
+/// removal's repair each timed interpreted and compiled (^report(87)'s question, with compiled code beside it).
+#[cfg(feature = "run")]
+#[test]
+fn m3_continuum() {
+    use fumola_semantics::value::Value;
+    let parts = |v: &Value| match v {
+        Value::Tuple(vs) => vs
+            .iter()
+            .map(|x| match &*x.get() {
+                Value::Nat(n) => n.to_string().parse::<u64>().unwrap(),
+                Value::Bool(b) => *b as u64,
+                other => panic!("{:?}", other),
+            })
+            .collect::<Vec<u64>>(),
+        other => panic!("{:?}", other),
+    };
+    let n = 8192;
+    for size in [1, 4, 16, 64, 256, 1024, 4096, 8192] {
+        let chunks = n / size;
+        let src = program(chunks, size, chunks / 3);
+        let want = fumola::eval::eval(&src).unwrap_or_else(|e| panic!("interpreter: {:?}", e));
+        let m = compile_source(&src).unwrap();
+        let got = fumola_jit::run::main(&m).unwrap_or_else(|e| panic!("{}", e));
+        let (w, g) = (parts(&want.get()), parts(&got.get()));
+        assert_eq!(&w[..3], &g[..3]);
+        println!(
+            "M3 n={} chunk {:>5} ({:>5} chunks): build {:>9.1} ms interpreted {:>8.1} compiled; repair {:>8.2} ms interpreted {:>7.2} compiled ({:>5.1}x)",
+            n, size, chunks, w[3] as f64 / 1e3, g[3] as f64 / 1e3, w[4] as f64 / 1e3, g[4] as f64 / 1e3, w[4] as f64 / g[4].max(1) as f64
+        );
+    }
+}
