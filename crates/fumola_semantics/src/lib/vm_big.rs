@@ -679,6 +679,16 @@ fn pop_call3<A: Active>(active: &mut A) -> Result<(), Ctl> {
 /// Used where a reduction has already run and may have left frames standing --
 /// a primitive that evaluates Fumola code, for instance. The same two tests as
 /// `delegate`, made in the same order and for the same reasons.
+/// `run_to` for the compiled-code hook (`vm_jit`): an escape past the watermark is an error there, as compiled
+/// bodies hold no `return` or labels.
+pub(crate) fn run_to_pub<A: Active>(active: &mut A, watermark: usize) -> Result<Value_, Interruption> {
+    match run_to(active, watermark) {
+        Ok(v) => Ok(v),
+        Err(Ctl::Interrupt(i)) => Err(i),
+        Err(Ctl::Escaped) => Err(Interruption::Other("a non-local exit left code run for compiled code".to_string())),
+    }
+}
+
 fn run_to<A: Active>(active: &mut A, watermark: usize) -> Result<Value_, Ctl> {
     loop {
         let len = active.stack().len();

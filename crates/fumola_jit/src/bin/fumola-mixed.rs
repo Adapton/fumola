@@ -1,0 +1,60 @@
+//! The `fumola` CLI's `eval` with the compiler installed (^ticket(1004), M4): the same command line as the bench
+//! uses (`--log-warn eval <program> -i <files...>`), the same imports and prelude, the value printed as the CLI
+//! prints it. FUMOLA_JIT=0 runs it interpreted, for the comparison; the compiler's counts go to stderr.
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with("--log")).collect();
+    let (prog, files) = match args.iter().position(|a| a == "eval") {
+        Some(i) => {
+            let prog = args.get(i + 1).cloned().expect("eval <program>");
+            let files: Vec<String> = match args.iter().position(|a| a == "-i" || a == "--import") {
+                Some(j) => args[j + 1..].to_vec(),
+                None => vec![],
+            };
+            (prog, files)
+        }
+        None => panic!("usage: fumola-mixed eval <program> -i <files...>"),
+    };
+    let mut state = fumola::state::State::empty();
+    for path in files.iter() {
+        let src = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {}", path, e));
+        state.set_module(None, path.clone(), &src).unwrap_or_else(|e| panic!("{}: {:?}", path, e));
+    }
+    use fumola_semantics::vm_types::Active;
+    let prelude = state
+        .semantic_state
+        .module_files()
+        .map
+        .keys()
+        .any(|p| p.local_path.ends_with(fumola::prelude::PRELUDE_MODULE_SUFFIX));
+    if prelude {
+        state.eval(&fumola::prelude::binding()).expect("the prelude");
+    }
+    let jit = std::env::var("FUMOLA_JIT").map(|v| v != "0").unwrap_or(true);
+    let j = if jit {
+        let j = fumola_jit::mixed_run::Jit::new().expect("the compiler");
+        fumola_semantics::vm_jit::install(Some(j.clone()));
+        Some(j)
+    } else {
+        None
+    };
+    let t0 = std::time::Instant::now();
+    let r = state.eval(&prog);
+    let dt = t0.elapsed();
+    fumola_semantics::vm_jit::install(None);
+    match r {
+        Ok(v) => {
+            use fumola_semantics::format::ToDoc;
+            for line in state.semantic_state.debug_print_out.iter() {
+                println!("{}", line.text.to_string())
+            }
+            println!("{}", fumola_semantics::format::format_(v.doc(), 80))
+        }
+        Err(e) => {
+            println!("Error: {:?}", e);
+            std::process::exit(1)
+        }
+    }
+    if let Some(j) = j {
+        eprintln!("JIT {:?} in {:.1} ms; refused {:?}", j.stats(), dt.as_secs_f64() * 1e3, j.refusals.borrow());
+    }
+}

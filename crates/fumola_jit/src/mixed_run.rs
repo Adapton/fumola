@@ -1,0 +1,426 @@
+//! M4, mixed mode at run time: a compiler installed in the interpreter (`fumola_semantics::vm_jit`). A body is
+//! compiled the second time the machine is about to interpret it, then runs as Wasm every time after, inside the
+//! machine's own run: its graph, its environment, its stack.
+//!
+//! **One store, re-entered.** Compiled code calls the machine (a hand-over, a call), and the machine may meet
+//! another compiled body while it runs: that body runs in the same wasmtime store, through the `Caller` of the import
+//! that called the machine, which each such import pushes on a thread-local stack for the duration.
+
+use crate::mixed::{compile_body, Meta};
+use crate::run::{arr, array, bin, err, prim_parts, rel, SMALL};
+use fumola_semantics::value::{Closed, ClosedFunction, Value, Value_};
+use fumola_semantics::vm_jit::{Compiled, Machine};
+use fumola_semantics::vm_types::{def::CtxId, Env, Interruption};
+use fumola_syntax::ast::{Exp, Exp_, Function};
+use fumola_syntax::shared::{FastClone, Share};
+use im_rc::Vector;
+use num_bigint::BigUint;
+use num_traits::ToPrimitive;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use wasmtime::{AsContextMut, Caller, Engine, Linker, Module as WModule, Store, TypedFunc};
+
+struct Frame {
+    env: Env,
+    ctx: CtxId,
+    meta: Rc<Meta>,
+}
+
+pub struct MHost {
+    vals: Vec<Value_>,
+    frames: Vec<Frame>,
+    mach: Vec<*mut (dyn Machine + 'static)>,
+    scratch: Vec<(usize, i64)>,
+    pending: Option<Interruption>,
+    pub stats: Stats,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct Stats {
+    /// bodies compiled, and refused (a non-local exit, or wasm rejecting the module)
+    pub compiled: usize,
+    pub refused: usize,
+    /// compiled bodies run, hand-overs to the machine, and calls made through it
+    pub runs: usize,
+    pub delegations: usize,
+    pub calls: usize,
+}
+
+impl MHost {
+    fn enc(&mut self, v: Value_) -> i64 {
+        if let Value::Nat(n) = &*v {
+            if let Some(k) = n.to_u64() {
+                if k < SMALL {
+                    return ((k << 1) | 1) as i64;
+                }
+            }
+        }
+        if let Value::Unit = &*v {
+            return 0;
+        }
+        self.vals.push(v);
+        ((self.vals.len() - 1) << 1) as i64
+    }
+    fn dec(&self, w: i64) -> Value_ {
+        if w & 1 == 1 {
+            Value::Nat(BigUint::from((w >> 1) as u64)).share()
+        } else if w == 0 {
+            Value::Unit.share()
+        } else {
+            self.vals[(w >> 1) as usize].clone()
+        }
+    }
+    fn frame(&self) -> &Frame {
+        self.frames.last().expect("a compiled body's frame")
+    }
+    /// the environment for a hand-over or a closure: the body's, with the compiled scope's variables set
+    fn scoped_env(&mut self) -> Env {
+        let mut env = self.frame().env.fast_clone();
+        let sets: Vec<(usize, i64)> = self.scratch.drain(..).collect();
+        for (k, w) in sets {
+            let id = self.frame().meta.ids[k].clone();
+            env.insert(id, self.dec(w));
+        }
+        env
+    }
+}
+
+thread_local! {
+    /// the import calls now inside the machine, innermost last: where a nested compiled body runs
+    static CALLERS: RefCell<Vec<*mut ()>> = RefCell::new(vec![]);
+}
+
+/// Call the machine from an import, with this import's `Caller` where a nested compiled body can find it.
+fn with_machine<R>(c: &mut Caller<'_, MHost>, f: impl FnOnce(&mut dyn Machine) -> Result<R, Interruption>) -> wasmtime::Result<R> {
+    let m = *c.data().mach.last().expect("a machine");
+    CALLERS.with(|s| s.borrow_mut().push(c as *mut Caller<'_, MHost> as *mut ()));
+    // safety: the machine outlives the compiled body's run, which pushed it, and is used by one caller at a time
+    let r = f(unsafe { &mut *m });
+    CALLERS.with(|s| s.borrow_mut().pop());
+    match r {
+        Ok(v) => Ok(v),
+        Err(i) => {
+            c.data_mut().pending = Some(i);
+            err("interrupted in the machine")
+        }
+    }
+}
+
+const THRESHOLD: u32 = 2;
+
+enum Entry {
+    Seen(u32, Exp_),
+    Refused(Exp_),
+    Ready(Exp_, Rc<Meta>, Rc<WModule>, Option<TypedFunc<(), i64>>),
+}
+
+pub struct Jit {
+    linker: Linker<MHost>,
+    engine: Engine,
+    store: RefCell<Option<Store<MHost>>>,
+    cache: RefCell<HashMap<usize, Entry>>,
+    /// (for tests) every compile's failure reason, and how many
+    pub refusals: RefCell<HashMap<String, usize>>,
+}
+
+fn key(e: &Exp_) -> usize {
+    let x: &Exp = &e.0;
+    x as *const Exp as usize
+}
+
+impl Jit {
+    pub fn new() -> Result<Rc<Jit>, String> {
+        let mut config = wasmtime::Config::new();
+        config.max_wasm_stack(512 << 20);
+        config.wasm_tail_call(true);
+        let engine = Engine::new(&config).map_err(|e| e.to_string())?;
+        let linker = linker(&engine).map_err(|e| format!("link: {:#}", e))?;
+        let store = Store::new(
+            &engine,
+            MHost { vals: vec![Value::Unit.share()], frames: vec![], mach: vec![], scratch: vec![], pending: None, stats: Stats::default() },
+        );
+        Ok(Rc::new(Jit { linker, engine, store: RefCell::new(Some(store)), cache: RefCell::new(HashMap::new()), refusals: RefCell::new(HashMap::new()) }))
+    }
+
+    pub fn stats(&self) -> Stats {
+        self.store.borrow().as_ref().map(|s| s.data().stats.clone()).unwrap_or_default()
+    }
+
+    fn refuse(&self, k: usize, body: &Exp_, why: String) {
+        *self.refusals.borrow_mut().entry(why).or_insert(0) += 1;
+        self.cache.borrow_mut().insert(k, Entry::Refused(body.clone()));
+    }
+
+    /// The body's compiled code, compiling it now if this is its second run; None to interpret it.
+    fn prepare(&self, body: &Exp_, func: Option<&Function>) -> Option<(Rc<Meta>, Rc<WModule>, Option<TypedFunc<(), i64>>)> {
+        let k = key(body);
+        {
+            let mut cache = self.cache.borrow_mut();
+            match cache.get_mut(&k) {
+                Some(Entry::Refused(_)) => return None,
+                Some(Entry::Ready(_, m, w, f)) => return Some((m.clone(), w.clone(), f.clone())),
+                Some(Entry::Seen(n, _)) if *n + 1 < THRESHOLD => {
+                    *n += 1;
+                    return None;
+                }
+                Some(Entry::Seen(..)) => {}
+                None => {
+                    if THRESHOLD > 1 {
+                        cache.insert(k, Entry::Seen(1, body.clone()));
+                        return None;
+                    }
+                }
+            }
+        }
+        match compile_body(body, func) {
+            Err(why) => {
+                self.refuse(k, body, why);
+                None
+            }
+            Ok(b) => match WModule::new(&self.engine, &b.wat) {
+                Err(e) => {
+                    self.refuse(k, body, format!("wasm: {:#}", e).lines().next().unwrap_or("").to_string());
+                    None
+                }
+                Ok(w) => {
+                    let (m, w) = (Rc::new(b.meta), Rc::new(w));
+                    self.cache.borrow_mut().insert(k, Entry::Ready(body.clone(), m.clone(), w.clone(), None));
+                    Some((m, w, None))
+                }
+            },
+        }
+    }
+
+    fn run_in(
+        &self,
+        mut c: impl AsContextMut<Data = MHost>,
+        body: &Exp_,
+        meta: Rc<Meta>,
+        module: &WModule,
+        func: Option<TypedFunc<(), i64>>,
+        m: &mut dyn Machine,
+        ctx: &CtxId,
+        env: &Env,
+    ) -> Result<Value_, Interruption> {
+        let other = |e: wasmtime::Error| Interruption::Other(format!("compiled code: {:#}", e));
+        let func = match func {
+            Some(f) => f,
+            None => {
+                let inst = self.linker.instantiate(&mut c, module).map_err(other)?;
+                let f = inst.get_typed_func::<(), i64>(&mut c, "run").map_err(other)?;
+                if let Some(Entry::Ready(_, _, _, slot)) = self.cache.borrow_mut().get_mut(&key(body)) {
+                    *slot = Some(f.clone());
+                }
+                self.cache.borrow_mut().get(&key(body)).map(|_| ());
+                c.as_context_mut().data_mut().stats.compiled += 1;
+                f
+            }
+        };
+        let base = {
+            let mut cx = c.as_context_mut();
+            let h = cx.data_mut();
+            h.stats.runs += 1;
+            h.frames.push(Frame { env: env.fast_clone(), ctx: ctx.clone(), meta });
+            // safety: popped below, before `m` goes out of scope
+            let mp: *mut (dyn Machine + '_) = m;
+            h.mach.push(unsafe { std::mem::transmute::<*mut (dyn Machine + '_), *mut (dyn Machine + 'static)>(mp) });
+            h.vals.len()
+        };
+        let r = func.call(&mut c, ());
+        let mut cx = c.as_context_mut();
+        let h = cx.data_mut();
+        h.frames.pop();
+        h.mach.pop();
+        let out = match r {
+            Ok(w) => Ok(h.dec(w)),
+            Err(e) => Err(h.pending.take().unwrap_or_else(|| other(e))),
+        };
+        h.vals.truncate(base);
+        out
+    }
+}
+
+impl Compiled for Jit {
+    fn try_run(&self, m: &mut dyn Machine, ctx: &CtxId, env: &Env, body: &Exp_, func: Option<&Function>) -> Option<Result<Value_, Interruption>> {
+        let (meta, module, f) = self.prepare(body, func)?;
+        let outer = self.store.borrow_mut().take();
+        Some(match outer {
+            Some(mut store) => {
+                let r = self.run_in(&mut store, body, meta, &module, f, m, ctx, env);
+                *self.store.borrow_mut() = Some(store);
+                r
+            }
+            None => {
+                let top = CALLERS.with(|s| s.borrow().last().copied());
+                match top {
+                    // safety: the import that pushed it is still running, below us on the stack
+                    Some(p) => {
+                        let caller = unsafe { &mut *(p as *mut Caller<'static, MHost>) };
+                        self.run_in(caller, body, meta, &module, f, m, ctx, env)
+                    }
+                    None => return None,
+                }
+            }
+        })
+    }
+}
+
+/// Run a program interpreted, with this compiler installed: its value, and what the compiler did.
+pub fn eval_mixed(src: &str) -> Result<(Value_, Stats, HashMap<String, usize>), String> {
+    let jit = Jit::new()?;
+    fumola_semantics::vm_jit::install(Some(jit.clone()));
+    let r = fumola::eval::eval(src);
+    fumola_semantics::vm_jit::install(None);
+    let v = r.map_err(|e| format!("{:?}", e))?;
+    let stats = jit.stats();
+    let refusals = jit.refusals.borrow().clone();
+    Ok((v, stats, refusals))
+}
+
+fn linker(engine: &Engine) -> wasmtime::Result<Linker<MHost>> {
+    let mut l: Linker<MHost> = Linker::new(engine);
+    l.func_wrap("fumola", "bin", |mut c: Caller<'_, MHost>, op: i32, a: i64, b: i64| -> wasmtime::Result<i64> {
+        let h = c.data_mut();
+        let r = bin(op, &h.dec(a), &h.dec(b))?;
+        Ok(h.enc(r))
+    })?;
+    l.func_wrap("fumola", "rel", |c: Caller<'_, MHost>, op: i32, a: i64, b: i64| -> wasmtime::Result<i64> {
+        let h = c.data();
+        Ok(if rel(op, &h.dec(a), &h.dec(b))? { 3 } else { 1 })
+    })?;
+    l.func_wrap("fumola", "tuple", |mut c: Caller<'_, MHost>| -> i64 {
+        let h = c.data_mut();
+        h.vals.push(Value::Tuple(Vector::new()).share());
+        ((h.vals.len() - 1) << 1) as i64
+    })?;
+    l.func_wrap("fumola", "array", |mut c: Caller<'_, MHost>| -> i64 {
+        let h = c.data_mut();
+        h.vals.push(arr(Vector::new()));
+        ((h.vals.len() - 1) << 1) as i64
+    })?;
+    l.func_wrap("fumola", "push", |mut c: Caller<'_, MHost>, b: i64, v: i64| -> wasmtime::Result<i64> {
+        let h = c.data_mut();
+        let x = h.dec(v);
+        let i = (b >> 1) as usize;
+        let next = match &*h.vals[i] {
+            Value::Tuple(vs) => {
+                let mut vs = vs.clone();
+                vs.push_back(x);
+                Value::Tuple(vs).share()
+            }
+            Value::Array(m, vs) => {
+                let mut vs = vs.clone();
+                vs.push_back(x);
+                Value::Array(m.clone(), vs).share()
+            }
+            _ => return err("a push onto something that is not a tuple or an array"),
+        };
+        h.vals[i] = next;
+        Ok(b)
+    })?;
+    l.func_wrap("fumola", "finish", |_c: Caller<'_, MHost>, b: i64| -> i64 { b })?;
+    l.func_wrap("fumola", "proj", |mut c: Caller<'_, MHost>, t: i64, k: i32| -> wasmtime::Result<i64> {
+        let h = c.data_mut();
+        let x = match &*h.dec(t) {
+            Value::Tuple(vs) => vs.get(k as usize).cloned().ok_or_else(|| wasmtime::Error::msg("a projection past the tuple"))?,
+            _ => return err("a projection of something but a tuple"),
+        };
+        Ok(h.enc(x))
+    })?;
+    l.func_wrap("fumola", "index", |mut c: Caller<'_, MHost>, a: i64, i: i64| -> wasmtime::Result<i64> {
+        let h = c.data_mut();
+        let (v, k) = (h.dec(a), h.dec(i));
+        let k = match &*k {
+            Value::Nat(n) => n.to_usize().unwrap_or(usize::MAX),
+            _ => return err("an index that is not a Nat"),
+        };
+        let x = match &*v {
+            Value::Array(_, vs) => vs.get(k).cloned().ok_or_else(|| wasmtime::Error::msg("IndexOutOfBounds"))?,
+            _ => return err("an index into something but an array"),
+        };
+        Ok(h.enc(x))
+    })?;
+    l.func_wrap("fumola", "size", |mut c: Caller<'_, MHost>, a: i64| -> wasmtime::Result<i64> {
+        let h = c.data_mut();
+        let n = array(&h.dec(a))?.len();
+        Ok(h.enc(Value::Nat(BigUint::from(n)).share()))
+    })?;
+    l.func_wrap("fumola", "prim", |mut c: Caller<'_, MHost>, id: i32, a: i64| -> wasmtime::Result<i64> {
+        let h = c.data_mut();
+        let name = h.frame().meta.prims[id as usize].clone();
+        let parts: Vec<Value_> = match &*h.dec(a) {
+            Value::Tuple(vs) => vs.iter().cloned().collect(),
+            _ => vec![h.dec(a)],
+        };
+        let r = prim_parts(&name, &parts)?;
+        Ok(h.enc(r))
+    })?;
+    l.func_wrap("fumola", "prim2", |mut c: Caller<'_, MHost>, id: i32, a: i64, b: i64| -> wasmtime::Result<i64> {
+        let h = c.data_mut();
+        let name = h.frame().meta.prims[id as usize].clone();
+        let r = prim_parts(&name, &[h.dec(a), h.dec(b)])?;
+        Ok(h.enc(r))
+    })?;
+    l.func_wrap("fumola", "prim3", |mut c: Caller<'_, MHost>, id: i32, a: i64, b: i64, x: i64| -> wasmtime::Result<i64> {
+        let h = c.data_mut();
+        let name = h.frame().meta.prims[id as usize].clone();
+        let r = prim_parts(&name, &[h.dec(a), h.dec(b), h.dec(x)])?;
+        Ok(h.enc(r))
+    })?;
+    l.func_wrap("fumola", "env", |mut c: Caller<'_, MHost>, k: i32| -> wasmtime::Result<i64> {
+        let h = c.data_mut();
+        let id = h.frame().meta.ids[k as usize].clone();
+        let v = match h.frame().env.get(&id) {
+            Some(v) => v.fast_clone(),
+            None => return err(&format!("a free variable `{}` not in the body's environment", id.string)),
+        };
+        Ok(h.enc(v))
+    })?;
+    l.func_wrap("fumola", "dset", |mut c: Caller<'_, MHost>, k: i32, v: i64| {
+        c.data_mut().scratch.push((k as usize, v));
+    })?;
+    l.func_wrap("fumola", "deleg", |mut c: Caller<'_, MHost>, k: i32| -> wasmtime::Result<i64> {
+        let (env, ctx, node) = {
+            let h = c.data_mut();
+            h.stats.delegations += 1;
+            let env = h.scoped_env();
+            (env, h.frame().ctx.clone(), h.frame().meta.nodes[k as usize].clone())
+        };
+        let v = with_machine(&mut c, |m| m.eval(&ctx, env, &node))?;
+        Ok(c.data_mut().enc(v))
+    })?;
+    l.func_wrap("fumola", "closure", |mut c: Caller<'_, MHost>, k: i32| -> i64 {
+        let h = c.data_mut();
+        let env = h.scoped_env();
+        let f = h.frame().meta.funcs[k as usize].clone();
+        let v = Value::Function(ClosedFunction(Closed { ctx: h.frame().ctx.clone(), env, content: f })).share();
+        h.enc(v)
+    })?;
+    l.func_wrap("fumola", "match", |mut c: Caller<'_, MHost>, k: i32, v: i64| -> i64 {
+        let h = c.data_mut();
+        let (pat, names) = h.frame().meta.pats[k as usize].clone();
+        match fumola_semantics::vm_match::pattern_matches(Env::new(), &pat.0, h.dec(v)) {
+            None => -2,
+            Some(env) => {
+                let vs: Vector<Value_> = names.iter().map(|n| env.get(n).cloned().unwrap_or_else(|| Value::Unit.share())).collect();
+                h.enc(Value::Tuple(vs).share())
+            }
+        }
+    })?;
+    l.func_wrap("fumola", "call", |mut c: Caller<'_, MHost>, f: i64, a: i64| -> wasmtime::Result<i64> {
+        let (fv, av) = {
+            let h = c.data_mut();
+            h.stats.calls += 1;
+            (h.dec(f), h.dec(a))
+        };
+        let v = with_machine(&mut c, |m| m.call(fv, av))?;
+        Ok(c.data_mut().enc(v))
+    })?;
+    l.func_wrap("fumola", "opt", |mut c: Caller<'_, MHost>, a: i64| -> i64 {
+        let h = c.data_mut();
+        let v = Value::Option(h.dec(a)).share();
+        h.enc(v)
+    })?;
+    Ok(l)
+}

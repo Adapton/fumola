@@ -571,5 +571,9 @@ fn thunk(cx: &mut Cx, body: &Exp_) -> Result<String, String> {
     Ok(format!("(call $h_thunk (i32.const {}) {})", k, s))
 }
 
+pub mod mixed;
+
 #[cfg(feature = "run")]
 pub mod run;
+#[cfg(feature = "run")]
+pub mod mixed_run;

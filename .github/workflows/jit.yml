@@ -30,8 +30,17 @@ jobs:
         env:
           RUST_MIN_STACK: "1073741824"
         run: set -o pipefail; cargo test --release -p fumola_jit --features run -- --nocapture --test-threads 1 2>&1 | tee jit.log
+      - name: Report 87's bench, interpreted and mixed (M4)
+        env:
+          RUST_MIN_STACK: "1073741824"
+        run: |
+          set -o pipefail
+          cargo build --release -p fumola_jit --features run --bin fumola-mixed
+          timeout 2400 python3 tools/jit-bench.py target/release/fumola-mixed 1000:0,2,4,6 10000:4,6,8 2>&1 | tee jit-bench.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: jit-log
-          path: jit.log
+          path: |
+            jit.log
+            jit-bench.txt

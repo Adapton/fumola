@@ -950,7 +950,15 @@ fn call_function<A: Active>(
         cf.0.content
             .name
             .fast_clone()
-            .map(|f| active.env().insert(f.0.id(), value));
+            .map(|f| active.env().insert(f.0.id(), value.fast_clone()));
+        // (^ticket(1004), M4) compiled, if a compiler installed for the thread has it: its value, with no frame
+        let env_ = active.env().fast_clone();
+        if let Some(r) = crate::vm_jit::try_call(active, &value, cf, &env_) {
+            *active.env() = env_saved;
+            *active.cont_source() = source;
+            *active.cont() = Cont::Value_(r?);
+            return Ok(Step {});
+        }
         *active.cont() = Cont::Exp_(cf.0.content.exp.fast_clone(), Vector::new());
         let context = active.defs().active_ctx.clone();
         active.defs().active_ctx = cf.0.ctx.clone();
@@ -1078,6 +1086,11 @@ fn enter_thunk_body<A: Active>(
         cont_prim_type: None,
         source: fumola_syntax::ast::Source::Evaluation,
     });
+    // (^ticket(1004), M4) compiled, if a compiler installed for the thread has it; the frame above completes the force
+    if let Some(r) = crate::vm_jit::try_run(active, &thunk_body.ctx, &thunk_body.env, &thunk_body.content, None) {
+        *active.cont() = Cont::Value_(r?);
+        return Ok(Step {});
+    }
     *active.env() = thunk_body.env;
     *active.ctx_id() = thunk_body.ctx;
     exp_step(active, thunk_body.content)

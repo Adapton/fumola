@@ -19,3 +19,10 @@ num-bigint = { version = "0.4.3", features = ["serde"] }
 num-traits = "0.2.15"
 wasmtime = { version = "25.0.3", optional = true }
 
+
+# `fumola-mixed --log-warn eval <program> -i <module files...>`: the bench's command line (tools/chunk-time-table.py,
+# via FUMOLA=...), with the compiler installed unless FUMOLA_JIT=0
+[[bin]]
+name = "fumola-mixed"
+path = "src/bin/fumola-mixed.rs"
+required-features = ["run"]

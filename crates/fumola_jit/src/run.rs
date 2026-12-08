@@ -25,7 +25,7 @@ pub struct Host {
     start: std::time::Instant,
 }
 
-const SMALL: u64 = 1 << 62;
+pub(crate) const SMALL: u64 = 1 << 62;
 
 impl Host {
     fn enc(&mut self, v: Value_) -> i64 {
@@ -51,11 +51,11 @@ impl Host {
     }
 }
 
-fn err<T>(m: &str) -> wasmtime::Result<T> {
+pub(crate) fn err<T>(m: &str) -> wasmtime::Result<T> {
     Err(wasmtime::Error::msg(m.to_string()))
 }
 
-fn int_of(v: &Value) -> Option<BigInt> {
+pub(crate) fn int_of(v: &Value) -> Option<BigInt> {
     match v {
         Value::Nat(n) => Some(BigInt::from(n.clone())),
         Value::Int(i) => Some(i.clone()),
@@ -63,14 +63,14 @@ fn int_of(v: &Value) -> Option<BigInt> {
     }
 }
 
-fn num(i: BigInt) -> Value_ {
+pub(crate) fn num(i: BigInt) -> Value_ {
     match i.to_biguint() {
         Some(n) => Value::Nat(n).share(),
         None => Value::Int(i).share(),
     }
 }
 
-fn bin(op: i32, a: &Value, b: &Value) -> wasmtime::Result<Value_> {
+pub(crate) fn bin(op: i32, a: &Value, b: &Value) -> wasmtime::Result<Value_> {
     let (x, y) = match (int_of(a), int_of(b)) {
         (Some(x), Some(y)) => (x, y),
         _ => return err("an arithmetic operation on something but numbers"),
@@ -85,7 +85,7 @@ fn bin(op: i32, a: &Value, b: &Value) -> wasmtime::Result<Value_> {
     })
 }
 
-fn rel(op: i32, a: &Value, b: &Value) -> wasmtime::Result<bool> {
+pub(crate) fn rel(op: i32, a: &Value, b: &Value) -> wasmtime::Result<bool> {
     use std::cmp::Ordering::*;
     let ord = match (int_of(a), int_of(b)) {
         (Some(x), Some(y)) => Some(x.cmp(&y)),
@@ -102,14 +102,14 @@ fn rel(op: i32, a: &Value, b: &Value) -> wasmtime::Result<bool> {
     })
 }
 
-fn array(v: &Value) -> wasmtime::Result<Vector<Value_>> {
+pub(crate) fn array(v: &Value) -> wasmtime::Result<Vector<Value_>> {
     match v {
         Value::Array(_, vs) => Ok(vs.clone()),
         _ => err("an array operation on something but an array"),
     }
 }
 
-fn arr(vs: Vector<Value_>) -> Value_ {
+pub(crate) fn arr(vs: Vector<Value_>) -> Value_ {
     Value::Array(Mut::Const, vs).share()
 }
 
@@ -121,7 +121,7 @@ fn prim(name: &str, arg: &Value) -> wasmtime::Result<Value_> {
     prim_parts(name, &parts)
 }
 
-fn prim_parts(name: &str, parts: &[Value_]) -> wasmtime::Result<Value_> {
+pub(crate) fn prim_parts(name: &str, parts: &[Value_]) -> wasmtime::Result<Value_> {
     let nat = |v: &Value_| -> wasmtime::Result<usize> {
         match &**v {
             Value::Nat(n) => n.to_usize().ok_or_else(|| wasmtime::Error::msg("an index past usize")),
