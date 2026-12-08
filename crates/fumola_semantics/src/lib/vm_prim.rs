@@ -83,6 +83,10 @@ pub fn call_prim_function<A: Active>(
         ArraySlice => array::slice(active, args),
         ArrayConcat => array::concat(active, args),
         ArraySort => array::sort(active, args),
+        ClockMicros => {
+            *active.cont() = Cont::Value_(Value::Nat(clock_micros().into()).into());
+            Ok(Step {})
+        }
         SymbolLevel => {
             if let Ok(symbol) = args.as_ref().into_sym_or(()) {
                 //let level = geometric_levels::<4>(hash);
@@ -713,4 +717,17 @@ mod array {
             type_mismatch!(file!(), line!())
         }
     }
+}
+
+/// Microseconds since the first call (^ticket(1003)): a monotonic clock for benches; 0 on wasm, which has no `Instant`.
+#[cfg(not(target_arch = "wasm32"))]
+fn clock_micros() -> u64 {
+    use std::sync::OnceLock;
+    use std::time::Instant;
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_micros() as u64
+}
+#[cfg(target_arch = "wasm32")]
+fn clock_micros() -> u64 {
+    0
 }

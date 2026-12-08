@@ -330,6 +330,7 @@ impl ToDoc for PrimFunction {
             PrimFunction::ArraySlice => str("\"arraySlice\""),
             PrimFunction::ArrayConcat => str("\"arrayConcat\""),
             PrimFunction::ArraySort => str("\"arraySort\""),
+            PrimFunction::ClockMicros => str("\"clockMicros\""),
             PrimFunction::IntoSymbol => str("\"intoSymbol\""),
             PrimFunction::WriteFile => str("\"writeFile\""),
             PrimFunction::RustDebugText => str("\"rustDebugText\""),

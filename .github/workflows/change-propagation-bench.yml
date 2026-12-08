@@ -1,0 +1,43 @@
+name: Change propagation bench (chunk sizes, in ms)
+
+# ^ticket(1003): the chunk-size trade-off timed on a runner, one configuration at a time (each Fumola process is
+# single-threaded), so the laptop does not carry the load. Results are uploaded as an artifact.
+on:
+  workflow_dispatch:
+    inputs:
+      quick:
+        description: "quick: three small configurations, to check the bench itself"
+        required: false
+        default: ""
+  push:
+    branches: [ "bench/**" ]
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install latest nightly
+        uses: actions-rs/toolchain@v1
+        with:
+          toolchain: nightly
+          override: true
+
+      - name: Build (release)
+        run: cargo build --release
+
+      - name: The machine
+        run: |
+          nproc; free -m; lscpu | grep -E 'Model name|MHz' || true
+          ./target/release/fumola --version || true
+
+      - name: Time the chunk sizes
+        run: python3 tools/chunk-time-table.py chunk-time.txt ${{ github.event.inputs.quick }}
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chunk-time
+          path: chunk-time.txt
