@@ -15,7 +15,7 @@ def run(prog, jit):
     m = re.findall(r'"chunks .*"', r.stdout)
     if not m:
         return None, f"exit {r.returncode}: " + (r.stdout + r.stderr)[-600:], time.time() - t
-    return m[-1], r.stderr.strip()[-400:], time.time() - t
+    return m[-1], r.stderr.strip()[-900:], time.time() - t
 
 def parse(line):
     head = {k: int(v) for k, v in re.findall(r"(plain|native|build) (\d+)", line)}

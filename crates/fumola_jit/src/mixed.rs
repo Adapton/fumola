@@ -32,8 +32,9 @@ use std::fmt::Write;
 pub struct Meta {
     /// variable names (`$h_env`, `$h_dset`)
     pub ids: Vec<Id>,
-    /// expressions handed to the machine
+    /// expressions handed to the machine, and each one's form (for counting what is handed back)
     pub nodes: Vec<Exp_>,
+    pub kinds: Vec<String>,
     /// closures made here (`func` declarations and function expressions)
     pub funcs: Vec<Function>,
     /// patterns matched by the runtime, and the names each binds, in the order of the tuple it answers
@@ -201,6 +202,16 @@ impl Cx {
 fn deleg(cx: &mut Cx, e: &Exp_) -> String {
     let k = cx.meta.nodes.len();
     cx.meta.nodes.push(e.clone());
+    let d = format!("{:?}", e.0);
+    let form: String = d.chars().take_while(|c| c.is_alphanumeric()).collect();
+    // a call's form names what is called, which is what decides the hand-over
+    let kind = match strip(e) {
+        Exp::Call(f, _, _) => format!("Call of {}", format!("{:?}", strip(f)).chars().take_while(|c| c.is_alphanumeric()).collect::<String>()),
+        Exp::Literal(l) => format!("Literal {}", format!("{:?}", l).chars().take_while(|c| c.is_alphanumeric()).collect::<String>()),
+        Exp::Bin(_, op, _) => format!("Bin {:?}", op),
+        _ => form,
+    };
+    cx.meta.kinds.push(kind);
     format!("(block (result i64) {}(call $h_deleg (i32.const {})))", cx.dsets(), k)
 }
 

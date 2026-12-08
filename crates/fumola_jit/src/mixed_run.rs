@@ -47,6 +47,9 @@ pub struct Stats {
     pub runs: usize,
     pub delegations: usize,
     pub calls: usize,
+    /// hand-overs by the form handed back, and module names resolved through the machine
+    pub by_kind: HashMap<String, usize>,
+    pub defs_resolved: usize,
 }
 
 impl MHost {
@@ -388,6 +391,7 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<MHost>> {
                 match cached {
                     Some(v) => v,
                     None => {
+                        c.data_mut().stats.defs_resolved += 1;
                         let v = with_machine(&mut c, |m| m.var(&ctx, &id))?;
                         c.data_mut().defs.insert((ctx, id), v.fast_clone());
                         v
@@ -404,6 +408,8 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<MHost>> {
         let (env, ctx, node) = {
             let h = c.data_mut();
             h.stats.delegations += 1;
+            let kind = h.frame().meta.kinds[k as usize].clone();
+            *h.stats.by_kind.entry(kind).or_insert(0) += 1;
             let env = h.scoped_env();
             (env, h.frame().ctx.clone(), h.frame().meta.nodes[k as usize].clone())
         };

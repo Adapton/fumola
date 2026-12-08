@@ -63,6 +63,13 @@ fn run() {
         }
     }
     if let Some(j) = j {
-        eprintln!("JIT {:?} in {:.1} ms; refused {:?}", j.stats(), dt.as_secs_f64() * 1e3, j.refusals.borrow());
+        let st = j.stats();
+        let mut kinds: Vec<(String, usize)> = st.by_kind.clone().into_iter().collect();
+        kinds.sort_by(|a, b| b.1.cmp(&a.1));
+        let top: Vec<String> = kinds.iter().take(12).map(|(k, n)| format!("{} {}", k, n)).collect();
+        eprintln!(
+            "JIT compiled {} refused {} runs {} delegations {} calls {} defs {} in {:.1} ms; handed back: {}; refused {:?}",
+            st.compiled, st.refused, st.runs, st.delegations, st.calls, st.defs_resolved, dt.as_secs_f64() * 1e3, top.join(", "), j.refusals.borrow()
+        );
     }
 }
