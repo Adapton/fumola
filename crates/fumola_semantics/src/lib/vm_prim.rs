@@ -570,9 +570,9 @@ mod collection {
 
 /// Arrays as the persistent vectors they are (`im_rc::Vector`, a relaxed radix-balanced tree): pushing and popping at the
 /// back, splitting, slicing and concatenating each cost O(log n) and share the rest, so a chunk of a sequence (Fumola#117) or a
-/// subproblem of a sort (^ticket(990)) is cut and joined without copying. The sort is a stable sort by the order `<=` has (Nat,
-/// Int, symbols, booleans, and tuples of these, component by component), so a chunk of (element, symbol) pairs sorts by its
-/// elements, its symbols breaking ties.
+/// subproblem of a sort (^ticket(990)) is cut and joined without copying. The sort is stable, by an order of its own (`cmp`
+/// below: Nat, Int, booleans, symbols as far as Fumola orders them, and tuples of these, component by component; `<=` has
+/// no booleans or tuples yet), so a chunk of (element, symbol) pairs sorts by its elements, its symbols breaking ties.
 mod array {
     use super::*;
     use fumola_syntax::shared::Share;
@@ -676,16 +676,39 @@ mod array {
         }
     }
 
-    /// The array sorted (stably) by the order `<=` has; an element that order does not cover is a type mismatch.
+    /// A stable merge sort that stops at the first pair `cmp` cannot order. (Not `slice::sort_by`: a comparator that
+    /// answers `Equal` for such a pair is not a total order, and Rust's sorts may panic on one.)
+    fn merge_sort(items: Vec<(Value, Value_)>) -> Option<Vec<(Value, Value_)>> {
+        if items.len() <= 1 {
+            return Some(items);
+        }
+        let mut left = items;
+        let right = left.split_off(left.len() / 2);
+        let (left, right) = (merge_sort(left)?, merge_sort(right)?);
+        let mut out = Vec::with_capacity(left.len() + right.len());
+        let (mut l, mut r) = (left.into_iter().peekable(), right.into_iter().peekable());
+        while let (Some(x), Some(y)) = (l.peek(), r.peek()) {
+            // the left one first when they are equal: stable
+            if cmp(&x.0, &y.0)? != Ordering::Greater {
+                out.push(l.next()?);
+            } else {
+                out.push(r.next()?);
+            }
+        }
+        out.extend(l);
+        out.extend(r);
+        Some(out)
+    }
+
+    /// The array sorted, stably, by `cmp`'s order; two elements it cannot order (a Nat and a Bool, or two distinct
+    /// `Id` symbols, which Fumola keeps incomparable) are a type mismatch.
     pub fn sort<A: Active>(active: &mut A, args: Value_) -> Result<Step, Interruption> {
         if let Value::Array(m, vs) = args.get() {
-            let mut items: Vec<(Value, Value_)> = vs.iter().map(|v| (v.get(), v.fast_clone())).collect();
-            let mut bad = false;
-            items.sort_by(|(x, _), (y, _)| cmp(x, y).unwrap_or_else(|| { bad = true; Ordering::Equal }));
-            if bad {
-                type_mismatch!(file!(), line!());
+            let items: Vec<(Value, Value_)> = vs.iter().map(|v| (v.get(), v.fast_clone())).collect();
+            match merge_sort(items) {
+                Some(sorted) => answer(active, Value::Array(m, sorted.into_iter().map(|(_, v)| v).collect())),
+                None => type_mismatch!(file!(), line!()),
             }
-            answer(active, Value::Array(m, items.into_iter().map(|(_, v)| v).collect()))
         } else {
             type_mismatch!(file!(), line!())
         }
