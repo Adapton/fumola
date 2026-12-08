@@ -15,8 +15,11 @@ BIN = os.environ.get("FUMOLA", os.path.join(ROOT, "target", "release", "fumola")
 MODS = sorted(os.path.join(dp, f)[len(ROOT) + 1:] for dp, _, fs in os.walk(os.path.join(ROOT, "fumola")) for f in fs if f.endswith(".fumola"))
 # (size, K, removals): K = 0 is one chunk per element, the fine-grained graph the chunks are measured against; on the
 # laptop it did not finish 2,000 elements in 110 s (1.2 GB), so it runs at 500 and 1,000 only
-CONFIGS = ([(500, k, 50) for k in range(0, 9)] + [(1000, k, 50) for k in range(0, 9)] + [(10000, k, 100) for k in range(2, 11)]
-           + [(100000, k, 40) for k in range(4, 11)])
+# (Matthew: "we are really trying to see a trend: as we make things more coarse, what happens?") K from fine to one chunk
+# for the whole input, where a repair re-sorts everything at once; K = 0 and 1 only where they finish (10,000 at K = 2 took
+# 200 s to build and 1.8 GB)
+CONFIGS = ([(500, k, 50) for k in range(0, 11)] + [(1000, k, 50) for k in range(0, 13)] + [(10000, k, 100) for k in range(2, 17)]
+           + [(100000, k, 40) for k in range(4, 19)])
 if QUICK:
     CONFIGS = [(2000, k, 10) for k in (0, 4, 8)]
 # SIZES=500,1000: only these sizes (one runner a size)
