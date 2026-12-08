@@ -26,6 +26,8 @@ pub trait Machine {
     /// A variable not in the environment, resolved as the machine's `var_step` resolves it: a definition of the
     /// context (a module's top-level name, for one).
     fn var(&mut self, ctx: &CtxId, x: &fumola_syntax::ast::Id) -> Result<Value_, Interruption>;
+    /// `obj.field`, as the machine's `Dot` frame takes it (a module's member, an array's method, a record's field).
+    fn dot(&mut self, obj: Value_, field: &fumola_syntax::ast::Id_) -> Result<Value_, Interruption>;
 }
 
 /// A compiler, installed for the thread.
@@ -86,6 +88,26 @@ impl<'a, A: Active> Machine for Mach<'a, A> {
     }
     fn ctx(&mut self) -> CtxId {
         self.0.defs().active_ctx.clone()
+    }
+    fn dot(&mut self, obj: Value_, field: &fumola_syntax::ast::Id_) -> Result<Value_, Interruption> {
+        let a = &mut *self.0;
+        let (env0, ctx0, cont0) = (a.env().fast_clone(), a.defs().active_ctx.clone(), a.cont().clone());
+        let src0 = a.cont_source().clone();
+        let watermark = a.stack().len();
+        a.stack().push_front(crate::vm_types::stack::Frame {
+            context: ctx0.clone(),
+            env: env0.fast_clone(),
+            cont: crate::vm_types::stack::FrameCont::Dot(field.clone()),
+            cont_prim_type: None,
+            source: fumola_syntax::ast::Source::Evaluation,
+        });
+        *a.cont() = Cont::Value_(obj);
+        let r = crate::vm_big::run_to_pub(a, watermark);
+        *a.env() = env0;
+        a.defs().active_ctx = ctx0;
+        *a.cont() = cont0;
+        *a.cont_source() = src0;
+        r
     }
     fn var(&mut self, ctx: &CtxId, x: &fumola_syntax::ast::Id) -> Result<Value_, Interruption> {
         let fd = crate::vm_def::resolve_def(self.0.defs(), ctx, false, x)?;

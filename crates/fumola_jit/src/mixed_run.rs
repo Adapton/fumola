@@ -35,6 +35,8 @@ pub struct MHost {
     pending: Option<Interruption>,
     /// definitions resolved by the machine, by context and name
     defs: HashMap<(CtxId, fumola_syntax::ast::Id), Value_>,
+    /// a module's members, by the module value's address (kept alive here) and the member's name
+    members: HashMap<(usize, fumola_syntax::ast::Id), (Value_, Value_)>,
     pub stats: Stats,
 }
 
@@ -50,6 +52,9 @@ pub struct Stats {
     /// hand-overs by the form handed back, and module names resolved through the machine
     pub by_kind: HashMap<String, usize>,
     pub defs_resolved: usize,
+    /// fields read through the machine (a module's member the first time), and primitives called through it
+    pub dots: usize,
+    pub primcalls: usize,
 }
 
 impl MHost {
@@ -146,7 +151,7 @@ impl Jit {
         let linker = linker(&engine).map_err(|e| format!("link: {:#}", e))?;
         let store = Store::new(
             &engine,
-            MHost { vals: vec![Value::Unit.share(), Value::Bool(true).share(), Value::Bool(false).share()], frames: vec![], mach: vec![], scratch: vec![], pending: None, defs: HashMap::new(), stats: Stats::default() },
+            MHost { vals: vec![Value::Unit.share(), Value::Bool(true).share(), Value::Bool(false).share()], frames: vec![], mach: vec![], scratch: vec![], pending: None, defs: HashMap::new(), members: HashMap::new(), stats: Stats::default() },
         );
         Ok(Rc::new(Jit { linker, engine, store: RefCell::new(Some(store)), cache: RefCell::new(HashMap::new()), refusals: RefCell::new(HashMap::new()) }))
     }
@@ -466,6 +471,35 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<MHost>> {
             _ => return err("a field of something but a record"),
         };
         Ok(h.enc(v))
+    })?;
+    l.func_wrap("fumola", "dotm", |mut c: Caller<'_, MHost>, a: i64, k: i32| -> wasmtime::Result<i64> {
+        let (obj, field) = {
+            let h = c.data_mut();
+            (h.dec(a), h.frame().meta.fields[k as usize].clone())
+        };
+        let is_module = matches!(&*obj, Value::Module(_));
+        let key = (&*obj as *const Value as usize, field.0.clone());
+        if is_module {
+            if let Some((_, v)) = c.data().members.get(&key) {
+                let v = v.fast_clone();
+                return Ok(c.data_mut().enc(v));
+            }
+        }
+        c.data_mut().stats.dots += 1;
+        let v = with_machine(&mut c, |m| m.dot(obj.fast_clone(), &field))?;
+        if is_module {
+            c.data_mut().members.insert(key, (obj, v.fast_clone()));
+        }
+        Ok(c.data_mut().enc(v))
+    })?;
+    l.func_wrap("fumola", "primcall", |mut c: Caller<'_, MHost>, k: i32, a: i64| -> wasmtime::Result<i64> {
+        let (f, arg) = {
+            let h = c.data_mut();
+            h.stats.primcalls += 1;
+            (Value::PrimFunction(h.frame().meta.primfs[k as usize].clone()).share(), h.dec(a))
+        };
+        let v = with_machine(&mut c, |m| m.call(f, arg))?;
+        Ok(c.data_mut().enc(v))
     })?;
     l.func_wrap("fumola", "opt", |mut c: Caller<'_, MHost>, a: i64| -> i64 {
         let h = c.data_mut();

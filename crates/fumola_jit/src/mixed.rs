@@ -43,6 +43,9 @@ pub struct Meta {
     pub pats: Vec<(Pat_, Vec<Id>)>,
     /// primitives called directly
     pub prims: Vec<String>,
+    /// primitives called through the machine's own (`$h_primcall`), and fields read through its `Dot` (`$h_dotm`)
+    pub primfs: Vec<fumola_syntax::ast::PrimFunction>,
+    pub fields: Vec<fumola_syntax::ast::Id_>,
 }
 
 #[derive(Debug, Clone)]
@@ -89,6 +92,8 @@ const IMPORTS: &str = r#"  (import "fumola" "bin" (func $h_bin (param i32 i64 i6
   (import "fumola" "bang" (func $h_bang (param i64) (result i64)))
   (import "fumola" "isobj" (func $h_isobj (param i64) (result i32)))
   (import "fumola" "field" (func $h_field (param i64 i32) (result i64)))
+  (import "fumola" "dotm" (func $h_dotm (param i64 i32) (result i64)))
+  (import "fumola" "primcall" (func $h_primcall (param i32 i64) (result i64)))
 "#;
 
 /// Whether a body can leave by a non-local exit. (Conservative, by its printed form: a `return` inside a nested
@@ -449,23 +454,21 @@ fn exp_(cx: &mut Cx, e: &Exp_) -> Result<String, Unsupported> {
         Exp::Opt(a) => format!("(call $h_opt {})", exp(cx, a)),
         Exp::Bang(a) => format!("(call $h_bang {})", exp(cx, a)),
         // a record's field read here; anything else with fields (a module, an actor) handed to the machine whole
+        // a record's field read here; anything else with fields (a module's member, above all) through the machine's
+        // `Dot`, a module's members cached by the runtime
         Exp::Dot(obj, field) => {
             let o = exp(cx, obj);
             let t = cx.fresh();
             let k = id_index(cx, &field.0.id());
-            let whole = deleg(cx, e);
+            let fk = cx.meta.fields.len();
+            cx.meta.fields.push(field.0.id_());
             format!(
-                "(block (result i64) (local.set {t} {o}) (if (result i64) (call $h_isobj (local.get {t})) (then (call $h_field (local.get {t}) (i32.const {k}))) (else {whole})))",
+                "(block (result i64) (local.set {t} {o}) (if (result i64) (call $h_isobj (local.get {t})) (then (call $h_field (local.get {t}) (i32.const {k}))) (else (call $h_dotm (local.get {t}) (i32.const {fk})))))",
                 t = t,
                 o = o,
                 k = k,
-                whole = whole
+                fk = fk
             )
-        }
-        Exp::Function(f) => {
-            let k = cx.meta.funcs.len();
-            cx.meta.funcs.push(f.clone());
-            format!("(block (result i64) {}(call $h_closure (i32.const {})))", cx.dsets(), k)
         }
         Exp::Switch(scrut, cases) => {
             let v = exp(cx, scrut);
@@ -497,7 +500,10 @@ fn exp_(cx: &mut Cx, e: &Exp_) -> Result<String, Unsupported> {
             Exp::Prim(Ok(p)) => {
                 let name = format!("{:?}", p);
                 if !PRIMS.contains(&name.as_str()) {
-                    return Err(Unsupported);
+                    // any other primitive: the machine's own, called with the argument compiled here
+                    let k = cx.meta.primfs.len();
+                    cx.meta.primfs.push(p.clone());
+                    return Ok(format!("(call $h_primcall (i32.const {}) {})", k, exp(cx, arg)));
                 }
                 let id = match cx.meta.prims.iter().position(|q| *q == name) {
                     Some(i) => i,
