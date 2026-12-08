@@ -50,15 +50,13 @@ fn m2_agrees_and_times() {
 #[test]
 fn m3_continuum() {
     use fumola_semantics::value::Value;
+    let nat = |v: &Value| match v {
+        Value::Nat(n) => n.to_string().parse::<u64>().unwrap(),
+        Value::Bool(b) => *b as u64,
+        other => panic!("{:?}", other),
+    };
     let parts = |v: &Value| match v {
-        Value::Tuple(vs) => vs
-            .iter()
-            .map(|x| match &*x.get() {
-                Value::Nat(n) => n.to_string().parse::<u64>().unwrap(),
-                Value::Bool(b) => *b as u64,
-                other => panic!("{:?}", other),
-            })
-            .collect::<Vec<u64>>(),
+        Value::Tuple(vs) => vs.iter().map(|x| nat(&x.get())).collect::<Vec<u64>>(),
         other => panic!("{:?}", other),
     };
     let n = 8192;
