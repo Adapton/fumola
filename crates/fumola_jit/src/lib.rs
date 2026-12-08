@@ -21,6 +21,11 @@ pub struct Module {
     pub funcs: Vec<(String, usize)>,
     /// the primitives the module calls, by the index it passes for each
     pub prims: Vec<String>,
+    /// (M2) the quoted names the module makes symbols of, by index
+    pub names: Vec<String>,
+    /// (M2) each `thunk { e }`: its body, as the interpreter would hold it, and the variables it closes over, in the
+    /// order the compiled function `thunk_k` takes them
+    pub thunks: Vec<(Exp_, Vec<String>)>,
 }
 
 /// Parse and compile a program: function declarations, then the rest; the last expression is `main`'s value.
@@ -36,8 +41,17 @@ struct Fn {
 struct Cx<'a> {
     funcs: &'a HashMap<String, Fn>,
     prims: &'a mut Vec<String>,
+    g: &'a mut Graph,
     locals: usize,
     scope: Vec<(String, usize)>,
+}
+
+/// (M2) what compiling the graph's forms adds: quoted names, and each thunk's body compiled as its own function
+#[derive(Default)]
+struct Graph {
+    names: Vec<String>,
+    thunks: Vec<(Exp_, Vec<String>)>,
+    funcs: String,
 }
 
 impl<'a> Cx<'a> {
@@ -95,6 +109,12 @@ const IMPORTS: &str = r#"  (import "fumola" "bin" (func $h_bin (param i32 i64 i6
   (import "fumola" "index" (func $h_index (param i64 i64) (result i64)))
   (import "fumola" "size" (func $h_size (param i64) (result i64)))
   (import "fumola" "prim" (func $h_prim (param i32 i64) (result i64)))
+  (import "fumola" "sym" (func $h_sym (param i32) (result i64)))
+  (import "fumola" "symcall" (func $h_symcall (param i64 i64) (result i64)))
+  (import "fumola" "put" (func $h_put (param i64 i64) (result i64)))
+  (import "fumola" "get" (func $h_get (param i64) (result i64)))
+  (import "fumola" "force" (func $h_force (param i64) (result i64)))
+  (import "fumola" "thunk" (func $h_thunk (param i32 i64) (result i64)))
 "#;
 
 /// Arithmetic and comparison, inline on two small Nats, else the runtime's: a result out of 0 .. 2^62 goes to the
@@ -162,11 +182,12 @@ fn compile_decs(decs: &Delim<Dec_>) -> Result<Module, String> {
         }
     }
     let mut prims: Vec<String> = vec![];
+    let mut graph = Graph::default();
     let mut body_wat = String::new();
     let mut sigs = vec![];
     for (name, f) in order.iter() {
         let params = funcs[name].params.clone();
-        let mut cx = Cx { funcs: &funcs, prims: &mut prims, locals: params.len(), scope: vec![] };
+        let mut cx = Cx { funcs: &funcs, prims: &mut prims, g: &mut graph, locals: params.len(), scope: vec![] };
         for (i, p) in params.iter().enumerate() {
             cx.scope.push((p.clone(), i));
         }
@@ -183,7 +204,7 @@ fn compile_decs(decs: &Delim<Dec_>) -> Result<Module, String> {
         let _ = writeln!(body_wat, "\n    {})", body);
         sigs.push((name.clone(), params.len()));
     }
-    let mut cx = Cx { funcs: &funcs, prims: &mut prims, locals: 0, scope: vec![] };
+    let mut cx = Cx { funcs: &funcs, prims: &mut prims, g: &mut graph, locals: 0, scope: vec![] };
     let body = block(&mut cx, &rest)?;
     body_wat.push_str("  (func (export \"main\") (result i64)");
     for _ in 0..cx.locals {
@@ -191,8 +212,8 @@ fn compile_decs(decs: &Delim<Dec_>) -> Result<Module, String> {
     }
     body_wat.push_str(" (local $la i64) (local $ra i64)");
     let _ = writeln!(body_wat, "\n    {})", body);
-    let wat = format!("(module\n{}{}{})\n", IMPORTS, ARITH, body_wat);
-    Ok(Module { wat, funcs: sigs, prims })
+    let wat = format!("(module\n{}{}{}{})\n", IMPORTS, ARITH, body_wat, graph.funcs);
+    Ok(Module { wat, funcs: sigs, prims, names: graph.names, thunks: graph.thunks })
 }
 
 /// A block's declarations in order: `let p = e;` binds locals; an expression's value is dropped unless it is last.
@@ -345,6 +366,26 @@ fn exp(cx: &mut Cx, e: &Exp_) -> Result<String, String> {
         }
         Exp::Index(a, i) => Ok(format!("(call $h_index {} {})", exp(cx, a)?, exp(cx, i)?)),
         Exp::Proj(t, ProjIndex::Usize(k)) => Ok(format!("(call $h_proj {} (i32.const {}))", exp(cx, t)?, k)),
+        // (M2) the graph's forms, each through the runtime's engine
+        Exp::QuotedAst(fumola_syntax::ast::QuotedAst::Id_(id)) => {
+            let name = id.0.string.to_string();
+            let k = match cx.g.names.iter().position(|n| *n == name) {
+                Some(k) => k,
+                None => {
+                    cx.g.names.push(name);
+                    cx.g.names.len() - 1
+                }
+            };
+            Ok(format!("(call $h_sym (i32.const {}))", k))
+        }
+        Exp::Assign(lhs, rhs) => Ok(format!("(call $h_put {} {})", exp(cx, lhs)?, exp(cx, rhs)?)),
+        Exp::GetAdaptonPointer(p) => Ok(format!("(call $h_get {})", exp(cx, p)?)),
+        Exp::Force(p) => Ok(format!("(call $h_force {})", exp(cx, p)?)),
+        Exp::Thunk(body) => thunk(cx, body),
+        Exp::Call(f, _, arg) if matches!(strip(f), Exp::QuotedAst(_) | Exp::Call(..)) && !matches!(strip(f), Exp::Call(g, ..) if matches!(strip(g), Exp::Var(_) | Exp::Prim(_) | Exp::Dot(..))) => {
+            // a symbol applied: `s(1)`, `s(1)(2)`
+            Ok(format!("(call $h_symcall {} {})", exp(cx, f)?, exp(cx, arg)?))
+        }
         Exp::Call(f, _, arg) => match strip(f) {
             Exp::Dot(obj, field) if field.0.id.0.string.as_str() == "size" => Ok(format!("(call $h_size {})", exp(cx, obj)?)),
             Exp::Prim(Ok(p)) => {
@@ -378,6 +419,73 @@ fn exp(cx: &mut Cx, e: &Exp_) -> Result<String, String> {
         },
         _ => unsupported(&format!("{:?}", std::mem::discriminant(&e.0))),
     }
+}
+
+/// The variables an expression mentions (an over-approximation of its free ones: the caller keeps those in scope).
+fn mentions(e: &Exp_, out: &mut Vec<String>) {
+    let mut go = |x: &Exp_| mentions(x, out);
+    match &e.0 {
+        Exp::Var(id) => {
+            let x = id.0.id.0.string.to_string();
+            if !out.contains(&x) {
+                out.push(x)
+            }
+        }
+        Exp::Paren(a) | Exp::Annot(_, a, _) | Exp::Not(a) | Exp::Un(_, a) | Exp::Do(a) | Exp::Force(a) | Exp::Thunk(a)
+        | Exp::GetAdaptonPointer(a) | Exp::Proj(a, _) | Exp::Opt(a) | Exp::Dot(a, _) => go(a),
+        Exp::Bin(a, _, b) | Exp::Rel(a, _, b) | Exp::And(a, b) | Exp::Or(a, b) | Exp::Index(a, b) | Exp::Assign(a, b)
+        | Exp::Call(a, _, b) => {
+            go(a);
+            go(b)
+        }
+        Exp::If(c, t, f) => {
+            go(c);
+            go(t);
+            if let Some(f) = f {
+                go(f)
+            }
+        }
+        Exp::Tuple(Delim { vec, .. }) | Exp::Array(_, Delim { vec, .. }) => vec.iter().for_each(|x| go(x)),
+        Exp::Block(decs) => decs.vec.iter().for_each(|d| match &d.0 {
+            Dec::Exp(x) | Dec::Let(_, x) => go(x),
+            _ => {}
+        }),
+        _ => {}
+    }
+}
+
+/// `thunk { e }`: e compiled as the function `thunk_k` of the variables it closes over; here, the runtime makes the
+/// thunk value (the closure the interpreter would make, so the graph names, compares and reuses it as before).
+fn thunk(cx: &mut Cx, body: &Exp_) -> Result<String, String> {
+    let mut m = vec![];
+    mentions(body, &mut m);
+    let free: Vec<String> = m.into_iter().filter(|x| cx.lookup(x).is_some()).collect();
+    let k = cx.g.thunks.len();
+    cx.g.thunks.push((body.clone(), free.clone()));
+    // the body, as its own function
+    let mut inner = Cx { funcs: cx.funcs, prims: &mut *cx.prims, g: &mut *cx.g, locals: free.len(), scope: vec![] };
+    for (i, x) in free.iter().enumerate() {
+        inner.scope.push((x.clone(), i));
+    }
+    let code = exp(&mut inner, body)?;
+    let mut f = format!("  (func $thunk_{k} (export \"thunk_{k}\") ", k = k);
+    for _ in free.iter() {
+        f.push_str("(param i64) ");
+    }
+    f.push_str("(result i64)");
+    for _ in free.len()..inner.locals {
+        f.push_str(" (local i64)");
+    }
+    f.push_str(" (local $la i64) (local $ra i64)");
+    let _ = writeln!(f, "\n    {})", code);
+    cx.g.funcs.push_str(&f);
+    // here: the closure's values, in order
+    let env: Vec<String> = free.iter().map(|x| format!("(local.get {})", cx.lookup(x).unwrap())).collect();
+    let mut s = "(call $h_tuple)".to_string();
+    for v in env {
+        s = format!("(call $h_push {} {})", s, v);
+    }
+    Ok(format!("(call $h_thunk (i32.const {}) {})", k, s))
 }
 
 #[cfg(feature = "run")]

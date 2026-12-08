@@ -9,11 +9,20 @@ use fumola_syntax::shared::Share;
 use im_rc::Vector;
 use num_bigint::{BigInt, BigUint};
 use num_traits::{ToPrimitive, Zero};
-use wasmtime::{Caller, Engine, Linker, Module as WModule, Store};
+use fumola_semantics::adapton::{state::State, AdaptonState, ForceBeginResult, RepairStep, Strategy};
+use fumola_semantics::value::{Closed, Symbol};
+use fumola_semantics::vm_types::{CtxId, Env};
+use fumola_syntax::ast::{Exp_, Id};
+use wasmtime::{Caller, Engine, Linker, Module as WModule, Store, Val};
 
 pub struct Host {
     vals: Vec<Value_>,
     prims: Vec<String>,
+    // (M2) the graph: its engine, the quoted names, and each compiled thunk's body and the variables it takes
+    graph: State,
+    names: Vec<String>,
+    thunks: Vec<(Exp_, Vec<String>)>,
+    start: std::time::Instant,
 }
 
 const SMALL: u64 = 1 << 62;
@@ -153,6 +162,7 @@ fn prim(name: &str, arg: &Value) -> wasmtime::Result<Value_> {
             xs.sort_by(|p, q| p.0.cmp(&q.0));
             arr(xs.into_iter().map(|(_, v)| v).collect())
         }
+        "ClockMicros" => Value::Nat(BigUint::from(0u32)).share(), // (replaced in the import, which has the clock)
         other => return err(&format!("the primitive {} is not in the compiled runtime yet", other)),
     })
 }
@@ -238,13 +248,137 @@ pub fn main(m: &super::Module) -> Result<Value_, String> {
     w(linker.func_wrap("fumola", "prim", |mut c: Caller<'_, Host>, id: i32, a: i64| -> wasmtime::Result<i64> {
         let h = c.data_mut();
         let name = h.prims[id as usize].clone();
+        if name == "ClockMicros" {
+            let us = h.start.elapsed().as_micros() as u64;
+            return Ok(h.enc(Value::Nat(BigUint::from(us)).share()));
+        }
         let v = h.dec(a);
         let r = prim(&name, &v)?;
         Ok(h.enc(r))
     }).map(|_| ()))?;
-    let mut store = Store::new(&engine, Host { vals: vec![Value::Unit.share()], prims: m.prims.clone() });
+    // (M2) the graph's operations, through the same engine methods the interpreter calls
+    w(linker.func_wrap("fumola", "sym", |mut c: Caller<'_, Host>, k: i32| -> i64 {
+        let h = c.data_mut();
+        let s = Value::Symbol(Symbol::Id(Id::new(h.names[k as usize].clone())).share()).share();
+        h.enc(s)
+    }).map(|_| ()))?;
+    w(linker.func_wrap("fumola", "symcall", |mut c: Caller<'_, Host>, s: i64, a: i64| -> wasmtime::Result<i64> {
+        let h = c.data_mut();
+        let (s, a) = (h.dec(s), h.dec(a));
+        let (s1, s2) = (s.into_sym_or(()), a.into_sym_or(()));
+        match (s1, s2) {
+            (Ok(s1), Ok(s2)) => Ok(h.enc(Value::Symbol(Symbol::Call(s1, s2).share()).share())),
+            _ => err("a symbol applied to something that is not a symbol"),
+        }
+    }).map(|_| ()))?;
+    w(linker.func_wrap("fumola", "put", |mut c: Caller<'_, Host>, s: i64, v: i64| -> wasmtime::Result<i64> {
+        let h = c.data_mut();
+        let (s, v) = (h.dec(s), h.dec(v));
+        let sym = s.into_sym_or(()).map_err(|_| wasmtime::Error::msg("a put under something that is not a symbol"))?;
+        let p = h.graph.put_symbol(sym, v).map_err(|e| wasmtime::Error::msg(format!("put: {:?}", e)))?;
+        Ok(h.enc(Value::AdaptonPointer(p).share()))
+    }).map(|_| ()))?;
+    w(linker.func_wrap("fumola", "get", |mut c: Caller<'_, Host>, p: i64| -> wasmtime::Result<i64> {
+        let h = c.data_mut();
+        let p = h.dec(p).into_adapton_pointer_or(()).map_err(|_| wasmtime::Error::msg("@ of something but a pointer"))?;
+        let v = h.graph.get_pointer(p).map_err(|e| wasmtime::Error::msg(format!("get: {:?}", e)))?;
+        Ok(h.enc(v))
+    }).map(|_| ()))?;
+    w(linker.func_wrap("fumola", "thunk", |mut c: Caller<'_, Host>, k: i32, env: i64| -> wasmtime::Result<i64> {
+        let h = c.data_mut();
+        let vals = match &*h.dec(env) {
+            Value::Tuple(vs) => vs.clone(),
+            Value::Unit => Vector::new(),
+            _ => return err("a thunk's environment that is not a tuple"),
+        };
+        let (body, names) = h.thunks[k as usize].clone();
+        let mut e = Env::new();
+        for (x, v) in names.iter().zip(vals.iter()) {
+            e.insert(Id::new(x.clone()), v.clone());
+        }
+        let t = Value::Thunk(Closed { ctx: CtxId(0), env: e, content: body }).share();
+        Ok(h.enc(t))
+    }).map(|_| ()))?;
+    w(linker.func_wrap("fumola", "force", |mut c: Caller<'_, Host>, p: i64| -> wasmtime::Result<i64> {
+        let v = c.data().dec(p);
+        let r = force_value(&mut c, v)?;
+        Ok(c.data_mut().enc(r))
+    }).map(|_| ()))?;
+    let mut store = Store::new(
+        &engine,
+        Host {
+            vals: vec![Value::Unit.share()],
+            prims: m.prims.clone(),
+            graph: State::new(Strategy::Graphical),
+            names: m.names.clone(),
+            thunks: m.thunks.clone(),
+            start: std::time::Instant::now(),
+        },
+    );
     let inst = linker.instantiate(&mut store, &module).map_err(|e| format!("instance: {:#}", e))?;
     let f = inst.get_typed_func::<(), i64>(&mut store, "main").map_err(|e| e.to_string())?;
     let w = f.call(&mut store, ()).map_err(|e| format!("trap: {:#}", e))?;
     Ok(store.data().dec(w))
+}
+
+/// A thunk's body run by its compiled function: the one whose body is this very expression (as the interpreter holds
+/// it), given the closure's values for the variables it takes.
+fn run_body(c: &mut Caller<'_, Host>, body: &Closed<Exp_>) -> wasmtime::Result<Value_> {
+    let (k, names) = {
+        let h = c.data();
+        let k = h
+            .thunks
+            .iter()
+            .position(|(e, _)| std::ptr::eq(&**e, &*body.content))
+            .ok_or_else(|| wasmtime::Error::msg("a thunk whose body was not compiled"))?;
+        (k, h.thunks[k].1.clone())
+    };
+    let mut args = vec![];
+    for x in names.iter() {
+        let v = body.env.get(&Id::new(x.clone())).cloned().ok_or_else(|| wasmtime::Error::msg("a thunk's variable missing"))?;
+        args.push(Val::I64(c.data_mut().enc(v)));
+    }
+    let f = c
+        .get_export(&format!("thunk_{}", k))
+        .and_then(|e| e.into_func())
+        .ok_or_else(|| wasmtime::Error::msg("no compiled function for a thunk"))?;
+    let mut out = [Val::I64(0)];
+    f.call(&mut *c, &args, &mut out)?;
+    let w = out[0].unwrap_i64();
+    Ok(c.data().dec(w))
+}
+
+/// `force`: the interpreter's protocol (vm_stack_cont.rs, force_pointer and repair_loop), driven from here.
+fn force_value(c: &mut Caller<'_, Host>, v: Value_) -> wasmtime::Result<Value_> {
+    let g = |e: fumola_semantics::adapton::Error| wasmtime::Error::msg(format!("graph: {:?}", e));
+    match &*v {
+        Value::Thunk(body) => run_body(c, body),
+        _ => {
+            let p = v.into_adapton_pointer_or(()).map_err(|_| wasmtime::Error::msg("force of something but a thunk"))?;
+            let begun = c.data_mut().graph.force_begin(p).map_err(g)?;
+            match begun {
+                ForceBeginResult::CacheHit(_, v) => Ok(v),
+                ForceBeginResult::CacheMiss(body) => {
+                    let v = run_body(c, &body)?;
+                    c.data_mut().graph.force_end(v.clone()).map_err(g)?;
+                    Ok(v)
+                }
+                ForceBeginResult::Repair => loop {
+                    let step = c.data_mut().graph.repair_step().map_err(g)?;
+                    match step {
+                        RepairStep::Aligned(_, v) => return Ok(v),
+                        RepairStep::Force(target) => {
+                            let tv = force_value(c, Value::AdaptonPointer(target).share())?;
+                            c.data_mut().graph.repair_resume(tv).map_err(g)?;
+                        }
+                        RepairStep::Reevaluate(body) => {
+                            let v = run_body(c, &body)?;
+                            c.data_mut().graph.force_end(v.clone()).map_err(g)?;
+                            return Ok(v);
+                        }
+                    }
+                },
+            }
+        }
+    }
 }
