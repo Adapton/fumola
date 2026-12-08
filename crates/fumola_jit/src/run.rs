@@ -333,7 +333,7 @@ pub fn main(m: &super::Module) -> Result<Value_, String> {
     );
     let inst = linker.instantiate(&mut store, &module).map_err(|e| format!("instance: {:#}", e))?;
     let f = inst.get_typed_func::<(), i64>(&mut store, "main").map_err(|e| e.to_string())?;
-    let w = f.call(&mut store, ()).map_err(|e| format!("trap: {:#}", e))?;
+    let w = f.call(&mut store, ()).map_err(|e| format!("trap: {:?}", e))?;
     Ok(store.data().dec(w))
 }
 
