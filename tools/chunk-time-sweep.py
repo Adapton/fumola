@@ -84,9 +84,13 @@ do {
       let m0 = count(`forceBeginCacheMiss); let r0 = count(`reevaluations); let e0 = peekN(`chunkElements); let g0 = peekN(`chunkMerged);
       let t0 = clock();
       M.chunkRemove(head, s);
+      // (a reader's question: how much is the graph, how much the work redone inside a chunk) the repair alone, to the
+      // sorted stream of chunks, every cell forced; then reading it out, flattened into one array, every element in Fumola
+      let _ = M.chunkStreamCells(force (force sorted_), 0);
+      let tr = clock();
       let got = force output_;
       let t1 = clock();
-      debug_show((t1 - t0, count(`forceBeginCacheMiss) - m0, count(`reevaluations) - r0, peekN(`chunkElements) - e0, peekN(`chunkMerged) - g0))
+      debug_show((t1 - t0, count(`forceBeginCacheMiss) - m0, count(`reevaluations) - r0, peekN(`chunkElements) - e0, peekN(`chunkMerged) - g0, tr - t0))
         # (if (got == without(raw, raw[p].0, 0, [])) "" else "WRONG")
     })
   };
