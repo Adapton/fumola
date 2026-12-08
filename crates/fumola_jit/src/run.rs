@@ -11,7 +11,7 @@ use num_bigint::{BigInt, BigUint};
 use num_traits::{ToPrimitive, Zero};
 use fumola_semantics::adapton::{state::State, AdaptonState, ForceBeginResult, RepairStep, Strategy};
 use fumola_semantics::value::{Closed, Symbol};
-use fumola_semantics::vm_types::{CtxId, Env};
+use fumola_semantics::vm_types::{def::CtxId, Env};
 use fumola_syntax::ast::{Exp_, Id};
 use wasmtime::{Caller, Engine, Linker, Module as WModule, Store, Val};
 
@@ -275,7 +275,7 @@ pub fn main(m: &super::Module) -> Result<Value_, String> {
     // (M2) the graph's operations, through the same engine methods the interpreter calls
     w(linker.func_wrap("fumola", "sym", |mut c: Caller<'_, Host>, k: i32| -> i64 {
         let h = c.data_mut();
-        let s = Value::Symbol(Symbol::Id(Id::new(h.names[k as usize].clone())).share()).share();
+        let s = Value::Symbol(fumola_semantics::Shared::new(Symbol::Id(Id::new(h.names[k as usize].clone())))).share();
         h.enc(s)
     }).map(|_| ()))?;
     w(linker.func_wrap("fumola", "symcall", |mut c: Caller<'_, Host>, s: i64, a: i64| -> wasmtime::Result<i64> {
@@ -283,7 +283,7 @@ pub fn main(m: &super::Module) -> Result<Value_, String> {
         let (s, a) = (h.dec(s), h.dec(a));
         let (s1, s2) = (s.into_sym_or(()), a.into_sym_or(()));
         match (s1, s2) {
-            (Ok(s1), Ok(s2)) => Ok(h.enc(Value::Symbol(Symbol::Call(s1, s2).share()).share())),
+            (Ok(s1), Ok(s2)) => Ok(h.enc(Value::Symbol(fumola_semantics::Shared::new(Symbol::Call(s1, s2))).share())),
             _ => err("a symbol applied to something that is not a symbol"),
         }
     }).map(|_| ()))?;
