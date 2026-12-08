@@ -68,8 +68,8 @@ fn run() {
         kinds.sort_by(|a, b| b.1.cmp(&a.1));
         let top: Vec<String> = kinds.iter().take(12).map(|(k, n)| format!("{} {}", k, n)).collect();
         eprintln!(
-            "JIT compiled {} refused {} runs {} delegations {} calls {} defs {} dots {} primcalls {} direct {} in {:.1} ms; handed back: {}; refused {:?}",
-            st.compiled, st.refused, st.runs, st.delegations, st.calls, st.defs_resolved, st.dots, st.primcalls, st.direct, dt.as_secs_f64() * 1e3, top.join(", "), j.refusals.borrow()
+            "JIT compiled {} refused {} runs {} delegations {} calls {} defs {} dots {} primcalls {} direct {} compile_ms {:.1} in {:.1} ms; handed back: {}; refused {:?}",
+            st.compiled, st.refused, st.runs, st.delegations, st.calls, st.defs_resolved, st.dots, st.primcalls, st.direct, fumola_jit::mixed_run::COMPILE_US.with(|c| c.get()) as f64 / 1e3, dt.as_secs_f64() * 1e3, top.join(", "), j.refusals.borrow()
         );
     }
 }

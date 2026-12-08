@@ -61,6 +61,11 @@ pub struct Stats {
     pub direct: usize,
 }
 
+thread_local! {
+    /// microseconds spent compiling: translating to Wasm and wasmtime's own compile (Cranelift), and instantiating
+    pub static COMPILE_US: std::cell::Cell<u64> = std::cell::Cell::new(0);
+}
+
 impl MHost {
     fn enc(&mut self, v: Value_) -> i64 {
         if let Value::Nat(n) = &*v {
@@ -193,6 +198,13 @@ impl Jit {
                 }
             }
         }
+        let t0 = std::time::Instant::now();
+        let r = self.compile(k, body, func);
+        COMPILE_US.with(|c| c.set(c.get() + t0.elapsed().as_micros() as u64));
+        r
+    }
+
+    fn compile(&self, k: usize, body: &Exp_, func: Option<&Function>) -> Option<(Rc<Meta>, Rc<WModule>, Option<TypedFunc<(), i64>>)> {
         match compile_body(body, func) {
             Err(why) => {
                 self.refuse(k, body, why);
@@ -227,7 +239,9 @@ impl Jit {
         let func = match func {
             Some(f) => f,
             None => {
+                let t0 = std::time::Instant::now();
                 let inst = self.linker.instantiate(&mut c, module).map_err(other)?;
+                COMPILE_US.with(|c| c.set(c.get() + t0.elapsed().as_micros() as u64));
                 let f = inst.get_typed_func::<(), i64>(&mut c, "run").map_err(other)?;
                 if let Some(Entry::Ready(_, _, _, slot)) = self.cache.borrow_mut().get_mut(&key(body)) {
                     *slot = Some(f.clone());

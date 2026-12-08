@@ -36,7 +36,7 @@ jobs:
         run: |
           set -o pipefail
           cargo build --release -p fumola_jit --features run --bin fumola-mixed
-          COUNT=30 timeout 5000 python3 tools/jit-bench.py target/release/fumola-mixed 500:0,1,2,3,4,5,6,7,8,9,10 1000:0,1,2,3,4,5,6,7,8,9,10,11,12 10000:2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 2>&1 | tee jit-bench.txt
+          COUNT=30 timeout 5000 python3 tools/jit-bench.py target/release/fumola-mixed 1000:4,12 10000:6,16 2>&1 | tee jit-bench.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:

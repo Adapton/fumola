@@ -41,4 +41,4 @@ for spec in sys.argv[2:]:
               f"repair_to_stream_ms interp={med(ri, 5):.2f} mixed={med(rm, 5):.2f} "
               f"build_ms interp={hi['build'] / 1e3:.1f} mixed={hm['build'] / 1e3:.1f} "
               f"plain_ms interp={hi['plain'] / 1e3:.1f} mixed={hm['plain'] / 1e3:.1f} native_ms={hi['native'] / 1e3:.2f} "
-              f"wall_s interp={wi:.1f} mixed={wm:.1f} | {em}", flush=True)
+              f"wall_s interp={wi:.1f} mixed={wm:.1f} first_result_ms interp={(hi['plain'] + hi['native'] + hi['build']) / 1e3:.1f} mixed={(hm['plain'] + hm['native'] + hm['build']) / 1e3:.1f} | {em}", flush=True)
