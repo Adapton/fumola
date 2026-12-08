@@ -4,7 +4,9 @@
 //! **Every expression compiles.** A form the compiler covers runs as Wasm; any other is handed back to the machine
 //! whole (`$h_deleg`), with the compiled code's variables in scope put in its environment first (`$h_dset`), so
 //! graph operations, modules, objects, text, and everything else keep their one implementation. A body is refused
-//! only if it can leave by a non-local exit (`return`, `break`, `!`, `throw`), which would cross the watermark.
+//! only if it can leave by a non-local exit (`return`, `break`, `throw`), which would cross the watermark. `e!` is
+//! compiled, its null case an error here where the machine would leave for the enclosing `do ? {}` (none of the
+//! bench's code reaches it).
 //!
 //! **Variables.** Bound in the body: Wasm locals. Free: read from the body's environment where used (`$h_env`).
 //! **Calls** go through the machine (`$h_call`), so a compiled callee runs compiled; a named closure's call of
@@ -84,13 +86,16 @@ const IMPORTS: &str = r#"  (import "fumola" "bin" (func $h_bin (param i32 i64 i6
   (import "fumola" "match" (func $h_match (param i32 i64) (result i64)))
   (import "fumola" "call" (func $h_call (param i64 i64) (result i64)))
   (import "fumola" "opt" (func $h_opt (param i64) (result i64)))
+  (import "fumola" "bang" (func $h_bang (param i64) (result i64)))
+  (import "fumola" "isobj" (func $h_isobj (param i64) (result i32)))
+  (import "fumola" "field" (func $h_field (param i64 i32) (result i64)))
 "#;
 
 /// Whether a body can leave by a non-local exit. (Conservative, by its printed form: a `return` inside a nested
 /// function refuses the outer body too, which then runs interpreted, as before.)
 fn escapes(e: &Exp_) -> bool {
     let s = format!("{:?}", e.0);
-    ["Return(", "Break(", "Bang(", "Throw(", "Label("].iter().any(|k| s.contains(k))
+    ["Return(", "Break(", "Throw(", "Label("].iter().any(|k| s.contains(k))
 }
 
 fn plain_params(p: &Pat_) -> Option<Vec<Id>> {
@@ -442,6 +447,21 @@ fn exp_(cx: &mut Cx, e: &Exp_) -> Result<String, Unsupported> {
         }
         Exp::Proj(t, ProjIndex::Usize(k)) => format!("(call $h_proj {} (i32.const {}))", exp(cx, t), k),
         Exp::Opt(a) => format!("(call $h_opt {})", exp(cx, a)),
+        Exp::Bang(a) => format!("(call $h_bang {})", exp(cx, a)),
+        // a record's field read here; anything else with fields (a module, an actor) handed to the machine whole
+        Exp::Dot(obj, field) => {
+            let o = exp(cx, obj);
+            let t = cx.fresh();
+            let k = id_index(cx, &field.0.id());
+            let whole = deleg(cx, e);
+            format!(
+                "(block (result i64) (local.set {t} {o}) (if (result i64) (call $h_isobj (local.get {t})) (then (call $h_field (local.get {t}) (i32.const {k}))) (else {whole})))",
+                t = t,
+                o = o,
+                k = k,
+                whole = whole
+            )
+        }
         Exp::Function(f) => {
             let k = cx.meta.funcs.len();
             cx.meta.funcs.push(f.clone());

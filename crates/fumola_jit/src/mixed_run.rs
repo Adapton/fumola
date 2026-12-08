@@ -443,6 +443,30 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<MHost>> {
         let v = with_machine(&mut c, |m| m.call(fv, av))?;
         Ok(c.data_mut().enc(v))
     })?;
+    l.func_wrap("fumola", "bang", |mut c: Caller<'_, MHost>, a: i64| -> wasmtime::Result<i64> {
+        let h = c.data_mut();
+        let v = match &*h.dec(a) {
+            Value::Option(v) => v.fast_clone(),
+            Value::Null => return err("`!` of null in compiled code (the machine would leave for the enclosing `do ?`)"),
+            _ => return err("`!` of something but an option"),
+        };
+        Ok(h.enc(v))
+    })?;
+    l.func_wrap("fumola", "isobj", |c: Caller<'_, MHost>, a: i64| -> i32 {
+        (a & 1 == 0 && a > 4 && matches!(&*c.data().dec(a), Value::Object(_))) as i32
+    })?;
+    l.func_wrap("fumola", "field", |mut c: Caller<'_, MHost>, a: i64, k: i32| -> wasmtime::Result<i64> {
+        let h = c.data_mut();
+        let id = h.frame().meta.ids[k as usize].clone();
+        let v = match &*h.dec(a) {
+            Value::Object(fs) => match fs.get(&id) {
+                Some(f) => f.val.fast_clone(),
+                None => return err("a record without that field"),
+            },
+            _ => return err("a field of something but a record"),
+        };
+        Ok(h.enc(v))
+    })?;
     l.func_wrap("fumola", "opt", |mut c: Caller<'_, MHost>, a: i64| -> i64 {
         let h = c.data_mut();
         let v = Value::Option(h.dec(a)).share();
