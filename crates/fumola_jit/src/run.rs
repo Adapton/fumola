@@ -173,7 +173,22 @@ fn prim_parts(name: &str, parts: &[Value_]) -> wasmtime::Result<Value_> {
 
 /// Compile with wasmtime, link the runtime, and run `main`: its value, as the interpreter would give it.
 pub fn main(m: &super::Module) -> Result<Value_, String> {
-    let engine = Engine::default();
+    // (a recursion per element, as mergeInto's, runs deep: a big Wasm stack, on a thread with a host stack to hold it;
+    // compiling tail calls as Wasm tail calls is the better fix, later)
+    let m = m.clone();
+    std::thread::Builder::new()
+        .stack_size(1 << 30)
+        .spawn(move || main_here(&m))
+        .map_err(|e| e.to_string())?
+        .join()
+        .map_err(|_| "the compiled run's thread panicked".to_string())?
+        .map(|v| v)
+}
+
+fn main_here(m: &super::Module) -> Result<Value_, String> {
+    let mut config = wasmtime::Config::new();
+    config.max_wasm_stack(512 << 20);
+    let engine = Engine::new(&config).map_err(|e| e.to_string())?;
     let module = WModule::new(&engine, &m.wat).map_err(|e| format!("wasm: {:#}", e))?;
     let mut linker: Linker<Host> = Linker::new(&engine);
     let w = |r: wasmtime::Result<()>| r.map_err(|e| format!("link: {:#}", e));
