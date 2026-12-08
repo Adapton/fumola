@@ -79,3 +79,38 @@ modules could be instantiated beside it later; that is not part of the MVP.
 
 Builds run on GitHub until the new laptop is set up: wasmtime is a heavy dependency, and a local build crashed the
 old laptop.
+
+## Results so far (12-08, GitHub runner)
+
+M0 to M3 run, every answer agreeing with the interpreter. Fibonacci 128× faster compiled, the plain merge sort of
+2,000 elements 9×. A chunked merge sort of 8,192 elements on the graph (`programs/dcg-sort.fumola`), across chunk
+sizes from 1 to 8,192: a removal repaired 11 to 23× faster, the build 4 to 22× (^report(87), section 4.6). Calls in
+tail position are Wasm tail calls (`return_call`).
+
+## M4: mixed mode, so the bench itself compiles
+
+**The gap.** ^report(87)'s bench (`tools/chunk-time-sweep.py`) imports modules (`levelTree`, `List`, `adapton`) and
+uses `switch`, options, variants, records, closures and `do within space`, and its thunks are made inside library
+code. Today's compiler is standalone: whole programs of top-level functions, with its own copy of the graph in the
+host. It cannot run any of that.
+
+**The plan: run compiled code inside the interpreter, as `do big` does.** `vm_big.rs` already evaluates a region on
+the Rust stack against the machine's own `Core` and hands any node it does not cover back to the machine in place
+(`delegate`, against a watermark), so the graph and every adapton bracket keep one implementation. Mixed mode does the
+same with Wasm:
+
+- **The interpreter drives.** The program runs interpreted; the graph is the interpreter's own `AdaptonState`, not a
+  copy in the host.
+- **Compiled thunk bodies.** In `enter_thunk_body` (`vm_stack_cont.rs`), a body whose expression has a compiled
+  function (looked up by the expression's identity) runs as Wasm, and its value goes to `force_end` as an interpreted
+  body's would. Repair's `Reevaluate` takes the same path.
+- **Imports reach the machine.** The Wasm store holds the `Active` for the call's duration. Graph operations call the
+  same `vm_stack_cont` entry points; any expression the compiler does not cover is compiled as a call to an import
+  that hands that node to the machine, as `delegate` does, and returns its value.
+- **The forms to add,** in the order the bench needs them: `switch` with patterns, options and variants, records and
+  `Dot` (module members), calling a closure value (compiled if its body is, delegated if not).
+
+**Checks.** The bench run with and without compiled bodies gives the same outputs and the same counts of evaluations
+and re-evaluations (reuse unchanged), then report 87's figures redrawn with a compiled series.
+
+**Budget.** Estimate 4 to 8 hours; the first milestones took about 1.5 hours against 9.5 budgeted.
