@@ -27,6 +27,8 @@ jobs:
           key: jit-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: jit-${{ runner.os }}-
       - name: Test, compiled against interpreted
+        env:
+          RUST_MIN_STACK: "1073741824"
         run: cargo test --release -p fumola_jit --features run -- --nocapture --test-threads 1 2>&1 | tee jit.log
       - uses: actions/upload-artifact@v4
         if: always()
