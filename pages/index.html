@@ -492,6 +492,7 @@
       <p class="outline-label">Pages</p>
       <ul class="outline-pages">
         <li><span class="here">Home</span></li>
+        <li><a href="/#hazel-reports">Hazel reports</a></li>
         <li><a href="/press/">Press</a></li>
         <li><a href="/alignment/">Alignment</a></li>
         <li><a href="/web-play/">Web play</a></li>
@@ -952,6 +953,74 @@
           Harper, POPL 2002).
         </p>
         </details>
+
+        <!-- hazel-reports: begin (tools/hazel-report-pages.py writes this list) -->
+        <h3 id="hazel-reports">Reports in the Hazel series<a class="anchor" href="#hazel-reports" aria-label="Copy link to this heading">#</a></h3>
+        <p>
+          Matthew Hammer's <a href="https://matthewhammer.org/hazel/reports/">reports on Hazel</a>, the ones
+          where Fumola is a subject: as a prototype for Hazel's own semantics,
+          as the other side of a comparison, or as the source of a data
+          structure. Each has a page here saying what it found about Fumola.
+        </p>
+
+        <ul class="pubs">
+          <li>
+            <span class="pub-title"><a href="/hazel-reports/086/">Livelits with Indexes: Database-Style Data beside the AST</a></span>
+            <span class="pub-venue">Report 86 &middot; December 7, 2026 &middot; <a href="https://matthewhammer.org/hazel/reports/086/">the report</a></span>
+            <span class="pub-why">Fumola's measurements as the case for keeping an index beside a Hazel program: a re-sort changes thousands of nodes where a maintained treap writes about 1.6.</span>
+          </li>
+          <li>
+            <span class="pub-title"><a href="/hazel-reports/085/">Sequences for Hazel, after Fumola’s Level Trees</a></span>
+            <span class="pub-venue">Report 85 &middot; December 7, 2026 &middot; <a href="https://matthewhammer.org/hazel/reports/085/">the report</a></span>
+            <span class="pub-why">Fumola's level trees and lazy merge sort under edits: a re-sort pays for its trace changing, and sticky ancestors keep that change small.</span>
+          </li>
+          <li>
+            <span class="pub-title"><a href="/hazel-reports/048/">Why Hazel Is Slow: A Thousand Cuts</a></span>
+            <span class="pub-venue">Report 48 &middot; November 8, 2026 &middot; <a href="https://matthewhammer.org/hazel/reports/048/">the report</a></span>
+            <span class="pub-why">Fumola as the contrast in a ledger of Hazel's costs: building and summing 3,000 numbers takes 4,591 ms in Hazel and 24 ms in Fumola.</span>
+          </li>
+          <li>
+            <span class="pub-title"><a href="/hazel-reports/047/">First-Order Data in a Form of Its Own</a></span>
+            <span class="pub-venue">Report 47 &middot; November 8, 2026 &middot; <a href="https://matthewhammer.org/hazel/reports/047/">the report</a></span>
+            <span class="pub-why">Fumola's Value type, values kept apart from terms and free of ids, as the model for a first-order value form in Hazel, with experiments on both sides.</span>
+          </li>
+          <li>
+            <span class="pub-title"><a href="/hazel-reports/033/">Game Scripts in Hazel, a Case Study</a></span>
+            <span class="pub-venue">Report 33 &middot; October 25, 2026 &middot; <a href="https://matthewhammer.org/hazel/reports/033/">the report</a></span>
+            <span class="pub-why">Fumola's symbols as the model for naming a game's things in Hazel, so a name keeps its identity as Adapton's names do.</span>
+          </li>
+          <li>
+            <span class="pub-title"><a href="/hazel-reports/032/">Scripting, Three Ways, Timed</a></span>
+            <span class="pub-venue">Report 32 &middot; October 23, 2026 &middot; <a href="https://matthewhammer.org/hazel/reports/032/">the report</a></span>
+            <span class="pub-why">JS, Hazel and Fumola as a game's script engines, timed: Fumola is ready in 0.7 s the first time and stays flat at about 125 ms as the code grows.</span>
+          </li>
+          <li>
+            <span class="pub-title"><a href="/hazel-reports/030/">Game Scripts in Hazel, Two Days In</a></span>
+            <span class="pub-venue">Report 30 &middot; October 23, 2026 &middot; <a href="https://matthewhammer.org/hazel/reports/030/">the report</a></span>
+            <span class="pub-why">A game's rules in Hazel, in Fumola and in its JS: one World move at 64x64 takes 0.587 ms in Fumola and 1.46 ms in Hazel.</span>
+          </li>
+          <li>
+            <span class="pub-title"><a href="/hazel-reports/029/">Where the Gap Comes From</a></span>
+            <span class="pub-venue">Report 29 &middot; October 22, 2026 &middot; <a href="https://matthewhammer.org/hazel/reports/029/">the report</a></span>
+            <span class="pub-why">Fumola as the baseline that explains Hazel's speed: Hazel takes about half the steps, each about 20 times the cost.</span>
+          </li>
+          <li>
+            <span class="pub-title"><a href="/hazel-reports/028/">Hazel and Fumola, Side by Side</a></span>
+            <span class="pub-venue">Report 28 &middot; October 22, 2026 &middot; <a href="https://matthewhammer.org/hazel/reports/028/">the report</a></span>
+            <span class="pub-why">A construct-by-construct table of the two languages, every Fumola line run on its wasm build, with the traps found translating and fixes proposed for Fumola.</span>
+          </li>
+          <li>
+            <span class="pub-title"><a href="/hazel-reports/027/">The World Rule in Hazel and in Fumola</a></span>
+            <span class="pub-venue">Report 27 &middot; October 22, 2026 &middot; <a href="https://matthewhammer.org/hazel/reports/027/">the report</a></span>
+            <span class="pub-why">The same game rule timed in both: Fumola with its world in a HashMap stays near 0.54 ms a call from a 3x3 map to a 64x64 one.</span>
+          </li>
+          <li>
+            <span class="pub-title"><a href="/hazel-reports/011/">Naming What a Slider Leaves Alone</a></span>
+            <span class="pub-venue">Report 11 &middot; October 13, 2026 &middot; <a href="https://matthewhammer.org/hazel/reports/011/">the report</a></span>
+            <span class="pub-why">Fumola's merge sort as the worked example of one computation named three ways, and which naming would let Hazel reuse what a slider's edit leaves alone.</span>
+          </li>
+        </ul>
+        <!-- hazel-reports: end -->
 
         <h3 id="hazel-papers">Hazel<a class="anchor" href="#hazel-papers" aria-label="Copy link to this heading">#</a></h3>
         <p>
