@@ -20,6 +20,10 @@ MODS = sorted(os.path.join(dp, f)[len(ROOT) + 1:] for dp, _, fs in os.walk(os.pa
 # 200 s to build and 1.8 GB)
 CONFIGS = ([(500, k, 50) for k in range(0, 11)] + [(1000, k, 50) for k in range(0, 13)] + [(10000, k, 100) for k in range(2, 17)]
            + [(100000, k, 40) for k in range(4, 19)])
+# MODE=kinds (Carroll's question): 30 removals that cross a chunk boundary and 30 inside a chunk, at each K
+MODE = os.environ.get("MODE", "")
+if MODE == "kinds":
+    CONFIGS = [(1000, k, None) for k in range(1, 11)] + [(10000, k, None) for k in range(2, 15)]
 if QUICK:
     CONFIGS = [(2000, k, 10) for k in (0, 4, 8)]
 # SIZES=500,1000: only these sizes (one runner a size)
@@ -28,9 +32,9 @@ if os.environ.get("SIZES"):
 LIMIT = int(os.environ.get("LIMIT", "1800"))
 
 def run(size, k, count):
-    positions = sorted(random.Random(7).sample(range(1, size), count))
+    which = "kinds:30,30" if count is None else "at:" + ",".join(map(str, sorted(random.Random(7).sample(range(1, size), count))))
     prog = subprocess.run([sys.executable, os.path.join(HERE, "chunk-time-sweep.py"), "inductive", str(size), str(k),
-                           "at:" + ",".join(map(str, positions))], env=dict(os.environ, STICKY=str(k + 3)),
+                           which], env=dict(os.environ, STICKY=str(k + 3)),
                           capture_output=True, text=True, check=True).stdout
     cmd = ["/usr/bin/time", "-f", "TIME %M %e", "timeout", str(LIMIT), BIN, "--log-warn", "eval", prog, "-i", *MODS]
     r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)

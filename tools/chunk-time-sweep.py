@@ -11,7 +11,11 @@ import sys, random, os
 # reevaluations, elements sorted in chunks, elements merged), OK or WRONG. The check runs after the clock stops.
 naming, size, k, count = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
 rng = random.Random(7)
-positions = [int(p) for p in count[3:].split(",")] if count.startswith("at:") else sorted(rng.sample(range(1, size), int(count)))
+# kinds:B,I (Carroll's question: "a change inside a chunk versus one that crosses a boundary"): B removals of elements that
+# start a chunk (removing one joins its chunk to the one before) and I of elements inside a chunk, each evenly spread over
+# the input, chosen in the program by the input's own rule; sticky elements (whose placeholder stays) are neither
+KINDS = tuple(int(x) for x in count[6:].split(",")) if count.startswith("kinds:") else None
+positions = [] if KINDS else ([int(p) for p in count[3:].split(",")] if count.startswith("at:") else sorted(rng.sample(range(1, size), int(count))))
 setcell = "  let _ = `lazyMergeSort(`strategy) := #cartesian;\n" if naming == "cartesian" else ""
 # STICKY=L: sticky ancestors (^ticket(992)): elements whose symbol's first level sample is L or more keep a placeholder, and a
 # removal removes the element's own cell, under its derived symbol
@@ -90,6 +94,25 @@ do {
  # " plain " # debug_show(tp1 - tp0)
     # " native " # debug_show(tn1 - tn0) # " build " # debug_show(tb1 - tb0) # (if ok0 "" else " WRONG")
     # " root " # debug_show(rootAt) # ":" # one(rootAt);''' + "".join(f'''
-  let out = out # " " # debug_show({p}) # ":" # one({p});''' for p in positions) + '''
+  let out = out # " " # debug_show({p}) # ":" # one({p});''' for p in positions) + (f'''
+  func classify(i : Nat, bs : [Nat], ins : [Nat]) : ([Nat], [Nat]) {{
+    if (i >= size) (bs, ins) else {{
+      let s = raw[i].0;
+      if (M.isSticky(s)) classify(i + 1, bs, ins)
+      else if (prim "symbolLevel" s >= k * 262144) classify(i + 1, prim "arrayPushBack" (bs, i), ins)
+      else classify(i + 1, bs, prim "arrayPushBack" (ins, i))
+    }}
+  }};
+  func pick(a : [Nat], m : Nat, j : Nat, acc : [Nat]) : [Nat] {{
+    if (j >= m or a.size() == 0) acc else {{
+      let at = (j * a.size()) / m;
+      if (at >= a.size()) acc else pick(a, m, j + 1, prim "arrayPushBack" (acc, a[at]))
+    }}
+  }};
+  func runAll(ps : [Nat], j : Nat, tag : Text, acc : Text) : Text {{
+    if (j >= ps.size()) acc else runAll(ps, j + 1, tag, acc # " " # tag # debug_show(ps[j]) # ":" # one(ps[j]))
+  }};
+  let (bs, ins) = classify(1, [], []);
+  let out = runAll(pick(ins, {KINDS[1]}, 0, []), 0, "i", runAll(pick(bs, {KINDS[0]}, 0, []), 0, "b", out # " boundaries " # debug_show(bs.size())));''' if KINDS else '') + '''
   out
 }''')

@@ -40,6 +40,7 @@ jobs:
       - name: Time the chunk sizes
         env:
           SIZES: ${{ matrix.sizes }}
+          MODE: ${{ contains(github.ref_name, 'kinds') && 'kinds' || '' }}
         run: python3 tools/chunk-time-table.py chunk-time-${{ matrix.sizes }}.txt ${{ github.event.inputs.quick }}
 
       - uses: actions/upload-artifact@v4
