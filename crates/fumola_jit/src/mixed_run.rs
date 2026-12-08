@@ -373,7 +373,7 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<MHost>> {
         let id = h.frame().meta.ids[k as usize].clone();
         let v = match h.frame().env.get(&id) {
             Some(v) => v.fast_clone(),
-            None => return err(&format!("a free variable `{}` not in the body's environment", id.string)),
+            None => return err(&format!("a free variable `{}` not in the body's environment", id.string.as_str())),
         };
         Ok(h.enc(v))
     })?;
