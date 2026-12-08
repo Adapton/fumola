@@ -33,6 +33,8 @@ pub struct MHost {
     mach: Vec<*mut (dyn Machine + 'static)>,
     scratch: Vec<(usize, i64)>,
     pending: Option<Interruption>,
+    /// the compiler that owns this store (set once it is made)
+    jit: *const Jit,
     /// definitions resolved by the machine, by context and name
     defs: HashMap<(CtxId, fumola_syntax::ast::Id), Value_>,
     /// a module's members, by the module value's address (kept alive here) and the member's name
@@ -55,6 +57,8 @@ pub struct Stats {
     /// fields read through the machine (a module's member the first time), and primitives called through it
     pub dots: usize,
     pub primcalls: usize,
+    /// calls of compiled closures made Wasm to Wasm, not through the machine
+    pub direct: usize,
 }
 
 impl MHost {
@@ -151,9 +155,12 @@ impl Jit {
         let linker = linker(&engine).map_err(|e| format!("link: {:#}", e))?;
         let store = Store::new(
             &engine,
-            MHost { vals: vec![Value::Unit.share(), Value::Bool(true).share(), Value::Bool(false).share()], frames: vec![], mach: vec![], scratch: vec![], pending: None, defs: HashMap::new(), members: HashMap::new(), stats: Stats::default() },
+            MHost { vals: vec![Value::Unit.share(), Value::Bool(true).share(), Value::Bool(false).share()], frames: vec![], mach: vec![], scratch: vec![], pending: None, jit: std::ptr::null(), defs: HashMap::new(), members: HashMap::new(), stats: Stats::default() },
         );
-        Ok(Rc::new(Jit { linker, engine, store: RefCell::new(Some(store)), cache: RefCell::new(HashMap::new()), refusals: RefCell::new(HashMap::new()) }))
+        let j = Rc::new(Jit { linker, engine, store: RefCell::new(Some(store)), cache: RefCell::new(HashMap::new()), refusals: RefCell::new(HashMap::new()) });
+        let p: *const Jit = Rc::as_ptr(&j);
+        j.store.borrow_mut().as_mut().unwrap().data_mut().jit = p;
+        Ok(j)
     }
 
     pub fn stats(&self) -> Stats {
@@ -445,6 +452,29 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<MHost>> {
             h.stats.calls += 1;
             (h.dec(f), h.dec(a))
         };
+        // a compiled closure: bound as the machine binds it, and run here, Wasm to Wasm, with no machine steps
+        if let Some(cf) = fumola_semantics::vm_jit::closure_parts(&fv) {
+            let jit = c.data().jit;
+            // safety: the Jit owns the store this call runs in, so it outlives the call
+            let jit: &Jit = unsafe { &*jit };
+            if let Some((meta, module, func)) = jit.prepare(&cf.0.content.exp, Some(&cf.0.content)) {
+                if let Some(env) = fumola_semantics::vm_jit::bind_call(&fv, av.fast_clone()) {
+                    c.data_mut().stats.direct += 1;
+                    let m = *c.data().mach.last().expect("a machine");
+                    let ctx = cf.0.ctx.clone();
+                    let body = cf.0.content.exp.fast_clone();
+                    // safety: as with_machine's
+                    let r = jit.run_in(&mut c, &body, meta, &module, func, unsafe { &mut *m }, &ctx, &env);
+                    return match r {
+                        Ok(v) => Ok(c.data_mut().enc(v)),
+                        Err(i) => {
+                            c.data_mut().pending = Some(i);
+                            err("interrupted in a compiled callee")
+                        }
+                    };
+                }
+            }
+        }
         let v = with_machine(&mut c, |m| m.call(fv, av))?;
         Ok(c.data_mut().enc(v))
     })?;
