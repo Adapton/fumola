@@ -18,6 +18,9 @@ CONFIGS = ([(500, k, 50) for k in range(0, 9)] + [(1000, k, 50) for k in range(0
            + [(100000, k, 40) for k in range(4, 11)])
 if QUICK:
     CONFIGS = [(2000, k, 10) for k in (0, 4, 8)]
+# SIZES=500,1000: only these sizes (one runner a size)
+if os.environ.get("SIZES"):
+    CONFIGS = [c for c in CONFIGS if str(c[0]) in os.environ["SIZES"].split(",")]
 LIMIT = int(os.environ.get("LIMIT", "1800"))
 
 def run(size, k, count):
