@@ -41,6 +41,23 @@ do {
   let rootAt = highest(1, 1, 0);
 
   let rawVals = vals(raw, 0, []);
+  // (Matthew: "is change propagation ever faster than doing the sort from scratch, in that same execution env (Fumola)?")
+  // The from-scratch baseline: a plain merge sort written in Fumola, no thunks, names or graph, over the same values
+  func mergeInto(l : [Nat], r : [Nat], i : Nat, j : Nat, acc : [Nat]) : [Nat] {
+    if (i >= l.size()) prim "arrayConcat" (acc, prim "arraySlice" (r, j, r.size()))
+    else if (j >= r.size()) prim "arrayConcat" (acc, prim "arraySlice" (l, i, l.size()))
+    else if (l[i] <= r[j]) mergeInto(l, r, i + 1, j, prim "arrayPushBack" (acc, l[i]))
+    else mergeInto(l, r, i, j + 1, prim "arrayPushBack" (acc, r[j]))
+  };
+  func plainSort(a : [Nat]) : [Nat] {
+    if (a.size() <= 1) a else {
+      let (l, r) = prim "arraySplitAt" (a, a.size() / 2);
+      mergeInto(plainSort(l), plainSort(r), 0, 0, [])
+    }
+  };
+  let tp0 = clock();
+  let plainSorted = plainSort(rawVals);
+  let tp1 = clock();
   let tn0 = clock();
   let nativeSorted = prim "arraySort" rawVals;
   let tn1 = clock();
@@ -54,7 +71,7 @@ do {
   let output_ = `Output := thunk { M.chunkStreamVals(force (force sorted_), []) };
   let out0 = force output_;
   let tb1 = clock();
-  let ok0 = out0 == nativeSorted;
+  let ok0 = out0 == nativeSorted and plainSorted == nativeSorted;
   let built = A.Native.size(A.Native.nodeValsNow());
   let cellsOut = M.chunkStreamCells(force (force sorted_), 0);
   let one = func(p : Nat) : Text {
@@ -70,6 +87,7 @@ do {
     })
   };
   let out = "chunks " # debug_show(chunks.size()) # " cells " # debug_show(cellsOut) # " nodes " # debug_show(built)
+ # " plain " # debug_show(tp1 - tp0)
     # " native " # debug_show(tn1 - tn0) # " build " # debug_show(tb1 - tb0) # (if ok0 "" else " WRONG")
     # " root " # debug_show(rootAt) # ":" # one(rootAt);''' + "".join(f'''
   let out = out # " " # debug_show({p}) # ":" # one({p});''' for p in positions) + '''

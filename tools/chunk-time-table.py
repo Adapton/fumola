@@ -4,6 +4,7 @@ import os, random, re, subprocess, sys, time
 # removal's repair time, from tools/chunk-time-sweep.py. One configuration per process, one process at a time, so each
 # runs single-threaded on its own (on a GitHub runner, or the laptop).
 #   python3 tools/chunk-time-table.py <out.txt> [quick]
+# The sweep's line carries "plain": a plain merge sort in Fumola, no graph, the from-scratch baseline in the same process.
 # Each line: <naming> n=<size> K=<K> rss_kb=<peak> wall_s=<s> "<the sweep's line>"; a configuration that fails writes
 # its error instead, and the table goes on.
 OUT = sys.argv[1]
