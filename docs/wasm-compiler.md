@@ -1,0 +1,81 @@
+# Compiling Fumola to Wasm: a design (^ticket(1004))
+
+**The goal.** Run ^report(87)'s sort benchmark with Fumola's code compiled to Wasm instead of stepped by the
+small-step interpreter, and measure how much of the gap closes. Today, a removal repaired at 10,000 elements costs
+about 160 ms against 8 ms for Rust's own sort of the whole input. The approach follows hazel-jit, which compiles
+Hazel to JavaScript: translate the expression forms case by case, keep the parts the compiler does not cover
+interpreted, and check every compiled answer against the interpreter's.
+
+It is also a probe for Hazel: Fumola has a demanded computation graph (DCG) and no compiler, and Hazel has a
+compiler (hazel-jit) and no DCG. This puts the two together in one language.
+
+## The key decision: thunks stay as they are
+
+The DCG never runs code itself. `AdaptonState::force_begin(pointer)` answers either `CacheHit(time, value)` or
+`CacheMiss(body)`, where `body: ThunkBody = Closed<Exp_>` is the thunk's closure (its environment and expression).
+The interpreter then evaluates the body and calls `force_end(value)`. A repair goes the same way, through
+`repair_step` and `repair_resume`.
+
+So the compiler needs no new kind of thunk:
+
+- **Thunks keep their representation.** They are still `Value::Thunk(Closed<Exp_>)`, and the DCG names, compares
+  (structurally, environment included), stores and reuses them exactly as now. Reuse is unchanged by construction.
+- **A table maps expressions to compiled functions.** On a cache miss, if the body's expression has a compiled
+  function (looked up by the expression's identity), the function runs with the closure's environment; if not, the
+  interpreter runs it, as today.
+- **Compiled code calls back into the engine for every graph operation:** force, put, cells and `@`, names and
+  spaces (`within space`), and peek and poke. Each is an import from the Rust runtime that goes through the same
+  `AdaptonState` methods the interpreter uses.
+
+## Values
+
+- **Most values are host values.** A compiled function's values are `externref`s, handles to the runtime's
+  `Value_`, for everything but small numbers. Tuples, arrays, variants, options, text and closures are made and
+  read through imports. This keeps one representation and makes crossing in and out free; the win comes from
+  removing the interpreter's own overhead (the step machine's continuation frames, environment lookups by name,
+  pattern matching walked as data), not from unboxing.
+- **Numbers get a fast path.** A `Nat` or `Int` that fits in 63 bits is unboxed (an `i64`), with overflow checked.
+  On overflow, or on meeting a big number, the operation goes to the runtime's big integers.
+- **Variables are Wasm locals.** A function's free variables are read from its closure's environment once, at
+  entry, not at every use.
+
+## What gets compiled
+
+Fumola's `Exp` has 60 forms. The benchmark needs about 30:
+
+- **Values and data:** `Var`, `Literal`, `Paren`, `Annot`, `Tuple`, `Proj`, `Opt`, `Variant`, `Array`, `Index`,
+  `Dot` (module members).
+- **Operators:** `Un`, `Bin`, `Rel`, `Not`, `And`, `Or`.
+- **Control:** `If`, `Switch` (patterns compiled to tests and bindings), `Block`, `Do`, `Return`.
+- **Functions:** `Function`, `Call`, `Prim`, `DebugShow`.
+- **The graph:** `Thunk`, `Force`, `Bang`, `DoAdaptonPutForceThunk`, and the space forms; all of these are calls
+  into the runtime.
+
+**Anything else falls back.** A function that uses another form (actors and Candid, async and await, loops and
+labels, try and throw, quoted ASTs) is not compiled, and runs interpreted, as hazel-jit's mixed mode does. A
+compiled function can call an interpreted one, and the other way round.
+
+## The engine
+
+**Natively,** the runtime embeds wasmtime (Cranelift), behind a cargo feature (`jit`), so the default build and
+the browser build are unchanged. **In the browser,** `fumola_wasm` already runs the runtime as Wasm, so compiled
+modules could be instantiated beside it later; that is not part of the MVP.
+
+## Checking
+
+- **Every answer agrees with the interpreter.** A program compiled and interpreted gives the same value: a sweep
+  over the existing tests and the scripts, as hazel-jit's agreement checks do.
+- **The graph agrees with itself.** The repair bench (`tools/chunk-time-sweep.py`) runs with `--jit` and must give
+  the same outputs, 0 wrong, and the same counts of evaluations and re-evaluations, since reuse is unchanged.
+
+## Milestones and time budget (estimate 10 to 15 hours; timed)
+
+| Milestone | What it does | Budget |
+|---|---|---|
+| M0 | The crate skeleton: Exp to WAT for numbers, `if` and calls; wasmtime behind `jit`; a tiny function runs. | 1.5 h |
+| M1 | Host values as externrefs, closures, recursion, `switch`, tuples, arrays; the plain merge sort compiled, agreeing, and timed against the interpreter. | 4 h |
+| M2 | The graph: cache misses run compiled bodies; force, put, cells, names and spaces as imports; the chunked sort's repairs compiled, 0 wrong. | 4 h |
+| M3 | The bench with `--jit`; ^report(87)'s next section: repair time compiled against interpreted, along the chunk continuum. | 2 h |
+
+Builds run on GitHub until the new laptop is set up: wasmtime is a heavy dependency, and a local build crashed the
+old laptop.
