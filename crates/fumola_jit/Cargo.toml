@@ -1,0 +1,19 @@
+[package]
+name = "fumola_jit"
+version = "0.1.0"
+edition = "2021"
+description = "Fumola compiled to Wasm (^ticket(1004)); see docs/wasm-compiler.md"
+license = "Apache-2.0"
+
+[features]
+default = []
+# runs the compiled modules (wasmtime, Cranelift): heavy to build, so off by default; CI turns it on
+run = ["dep:wasmtime"]
+
+[dependencies]
+fumola_syntax = { path = "../fumola_syntax" }
+fumola = { path = "../fumola" }
+wasmtime = { version = "25.0.3", optional = true }
+
+[dev-dependencies]
+fumola_semantics = { path = "../fumola_semantics" }
