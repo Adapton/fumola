@@ -56,8 +56,11 @@ impl MHost {
                 }
             }
         }
-        if let Value::Unit = &*v {
-            return 0;
+        match &*v {
+            Value::Unit => return 0,
+            Value::Bool(true) => return 2,
+            Value::Bool(false) => return 4,
+            _ => {}
         }
         self.vals.push(v);
         ((self.vals.len() - 1) << 1) as i64
@@ -138,7 +141,7 @@ impl Jit {
         let linker = linker(&engine).map_err(|e| format!("link: {:#}", e))?;
         let store = Store::new(
             &engine,
-            MHost { vals: vec![Value::Unit.share()], frames: vec![], mach: vec![], scratch: vec![], pending: None, stats: Stats::default() },
+            MHost { vals: vec![Value::Unit.share(), Value::Bool(true).share(), Value::Bool(false).share()], frames: vec![], mach: vec![], scratch: vec![], pending: None, stats: Stats::default() },
         );
         Ok(Rc::new(Jit { linker, engine, store: RefCell::new(Some(store)), cache: RefCell::new(HashMap::new()), refusals: RefCell::new(HashMap::new()) }))
     }
@@ -287,7 +290,7 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<MHost>> {
     })?;
     l.func_wrap("fumola", "rel", |c: Caller<'_, MHost>, op: i32, a: i64, b: i64| -> wasmtime::Result<i64> {
         let h = c.data();
-        Ok(if rel(op, &h.dec(a), &h.dec(b))? { 3 } else { 1 })
+        Ok(if rel(op, &h.dec(a), &h.dec(b))? { 2 } else { 4 })
     })?;
     l.func_wrap("fumola", "tuple", |mut c: Caller<'_, MHost>| -> i64 {
         let h = c.data_mut();

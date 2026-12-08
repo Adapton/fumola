@@ -11,6 +11,19 @@
 //! itself, when its parameters are plain variables, is a direct Wasm call, a tail call in tail position.
 
 use super::{rel_fn, strip, strip_pat, tag, ARITH};
+
+/// Bools cross into the interpreter as Bools, so here they are the handles of the runtime's two Bool values (slots
+/// 1 and 2), not the small Nats 1 and 0 of the standalone compiler.
+const TRUE: &str = "(i64.const 2)";
+const FALSE: &str = "(i64.const 4)";
+
+fn arith() -> String {
+    ARITH
+        .replace("(func $bool (param $c i32) (result i64) (i64.or (i64.shl (i64.extend_i32_u (local.get $c)) (i64.const 1)) (i64.const 1)))",
+                 "(func $bool (param $c i32) (result i64) (select (i64.const 2) (i64.const 4) (local.get $c)))")
+        .replace("(func $truthy (param $v i64) (result i32) (i64.eq (local.get $v) (i64.const 3)))",
+                 "(func $truthy (param $v i64) (result i32) (i64.eq (local.get $v) (i64.const 2)))")
+}
 use fumola_syntax::ast::{BinOp, Dec, Delim, Exp, Exp_, Function, Id, Literal, Pat, Pat_, ProjIndex, UnOp};
 use std::fmt::Write;
 
@@ -133,7 +146,9 @@ pub fn compile_body(body: &Exp_, func: Option<&Function>) -> Result<Body, String
         cx.scope.push((p.clone(), i));
     }
     let code = exp_tail(&mut cx, body);
-    let mut wat = format!("(module\n{}{}", IMPORTS, ARITH);
+    let a = arith();
+    assert!(a.contains("(i64.const 2) (i64.const 4)") && a.contains("(i64.const 2)))"), "the Bool encoding");
+    let mut wat = format!("(module\n{}{}", IMPORTS, a);
     wat.push_str("  (func $body ");
     for _ in params.iter() {
         wat.push_str("(param i64) ");
@@ -342,7 +357,7 @@ fn exp_(cx: &mut Cx, e: &Exp_) -> Result<String, Unsupported> {
             }
             tag(n)
         }
-        Exp::Literal(Literal::Bool(b)) => tag(*b as i64),
+        Exp::Literal(Literal::Bool(b)) => (if *b { TRUE } else { FALSE }).to_string(),
         Exp::Literal(Literal::Unit) => "(i64.const 0)".into(),
         Exp::Paren(e) | Exp::Annot(_, e, _) => exp(cx, e),
         Exp::Var(id) => {
@@ -379,14 +394,14 @@ fn exp_(cx: &mut Cx, e: &Exp_) -> Result<String, Unsupported> {
                 k = k
             )
         }
-        Exp::Not(a) | Exp::Un(UnOp::Not, a) => format!("(i64.xor {} (i64.const 2))", exp(cx, a)),
+        Exp::Not(a) | Exp::Un(UnOp::Not, a) => format!("(i64.xor {} (i64.const 6))", exp(cx, a)),
         Exp::And(a, b) => {
             let (a, b) = (exp(cx, a), exp(cx, b));
-            format!("(if (result i64) (call $truthy {}) (then {}) (else {}))", a, b, tag(0))
+            format!("(if (result i64) (call $truthy {}) (then {}) (else {}))", a, b, FALSE)
         }
         Exp::Or(a, b) => {
             let (a, b) = (exp(cx, a), exp(cx, b));
-            format!("(if (result i64) (call $truthy {}) (then {}) (else {}))", a, tag(1), b)
+            format!("(if (result i64) (call $truthy {}) (then {}) (else {}))", a, TRUE, b)
         }
         Exp::If(c, t, f) => {
             let c = exp(cx, c);
