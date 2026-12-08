@@ -193,7 +193,7 @@ fn compile_decs(decs: &Delim<Dec_>) -> Result<Module, String> {
         for (i, p) in params.iter().enumerate() {
             cx.scope.push((p.clone(), i));
         }
-        let body = exp(&mut cx, &f.exp)?;
+        let body = exp_tail(&mut cx, &f.exp)?;
         let _ = write!(body_wat, "  (func ${} ", name);
         for _ in params.iter() {
             body_wat.push_str("(param i64) ");
@@ -293,6 +293,78 @@ fn build(cx: &mut Cx, start: &str, xs: &[Exp_]) -> Result<String, String> {
         s = format!("(call $h_push {} {})", s, exp(cx, x)?);
     }
     Ok(format!("(call $h_finish {})", s))
+}
+
+/// An expression in tail position: a call of a compiled function there is a Wasm tail call (`return_call`), so a
+/// recursion per element (mergeInto's) runs in constant stack. The rest is as `exp`.
+fn exp_tail(cx: &mut Cx, e: &Exp_) -> Result<String, String> {
+    match &e.0 {
+        Exp::Paren(f) | Exp::Annot(_, f, _) | Exp::Do(f) => exp_tail(cx, f),
+        Exp::If(c, t, f) => {
+            let c = exp(cx, c)?;
+            let t = exp_tail(cx, t)?;
+            let f = match f {
+                Some(f) => exp_tail(cx, f)?,
+                None => "(i64.const 0)".into(),
+            };
+            Ok(format!("(if (result i64) (call $truthy {}) (then {}) (else {}))", c, t, f))
+        }
+        Exp::Block(decs) if !decs.vec.is_empty() => {
+            let ds: Vec<Dec_> = decs.vec.iter().cloned().collect();
+            let (init, last) = ds.split_at(ds.len() - 1);
+            match &last[0].0 {
+                Dec::Exp(x) => {
+                    // the block's lets, then its last expression in tail position
+                    let depth = cx.scope.len();
+                    let pre = block_lets(cx, init)?;
+                    let tail = exp_tail(cx, x)?;
+                    cx.scope.truncate(depth);
+                    Ok(format!("(block (result i64) {} {})", pre, tail))
+                }
+                _ => exp(cx, e),
+            }
+        }
+        Exp::Call(f, _, arg) => match strip(f) {
+            Exp::Var(id) if cx.funcs.contains_key(id.0.id.0.string.as_str()) => {
+                let s = exp(cx, e)?;
+                Ok(s.replacen("(call $", "(return_call $", 1))
+            }
+            _ => exp(cx, e),
+        },
+        _ => exp(cx, e),
+    }
+}
+
+/// A block's declarations but its last, each run for its effect or its bindings.
+fn block_lets(cx: &mut Cx, decs: &[Dec_]) -> Result<String, String> {
+    let mut out = String::new();
+    for d in decs.iter() {
+        match &d.0 {
+            Dec::Exp(e) => {
+                let v = exp(cx, e)?;
+                let _ = write!(out, "(drop {}) ", v);
+            }
+            Dec::Let(p, e) => {
+                let v = exp(cx, e)?;
+                let xs = pat_vars(p)?;
+                if matches!(strip_pat(p), Pat::Var(_) | Pat::Wild) {
+                    let slot = cx.fresh();
+                    let _ = write!(out, "(local.set {} {}) ", slot, v);
+                    cx.scope.push((xs[0].clone(), slot));
+                } else {
+                    let tup = cx.fresh();
+                    let _ = write!(out, "(local.set {} {}) ", tup, v);
+                    for (k, x) in xs.iter().enumerate() {
+                        let slot = cx.fresh();
+                        let _ = write!(out, "(local.set {} (call $h_proj (local.get {}) (i32.const {}))) ", slot, tup, k);
+                        cx.scope.push((x.clone(), slot));
+                    }
+                }
+            }
+            _ => return unsupported("a declaration other than let or an expression"),
+        }
+    }
+    Ok(out)
 }
 
 fn exp(cx: &mut Cx, e: &Exp_) -> Result<String, String> {

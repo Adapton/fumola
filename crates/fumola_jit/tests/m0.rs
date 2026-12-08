@@ -37,6 +37,9 @@ fn compiles() {
     for (name, src) in PROGRAMS {
         let m = compile_source(src).unwrap_or_else(|e| panic!("{}: {}", name, e));
         assert!(m.wat.contains("(export \"main\")"), "{}", name);
+        if name.starts_with("merge sort") {
+            assert!(m.wat.contains("(return_call $mergeInto"), "mergeInto's self calls are tail calls");
+        }
     }
 }
 

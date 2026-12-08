@@ -178,6 +178,7 @@ fn prim_parts(name: &str, parts: &[Value_]) -> wasmtime::Result<Value_> {
 pub fn main(m: &super::Module) -> Result<Value_, String> {
     let mut config = wasmtime::Config::new();
     config.max_wasm_stack(512 << 20);
+    config.wasm_tail_call(true);
     let engine = Engine::new(&config).map_err(|e| e.to_string())?;
     let module = WModule::new(&engine, &m.wat).map_err(|e| format!("wasm: {:#}", e))?;
     let mut linker: Linker<Host> = Linker::new(&engine);
