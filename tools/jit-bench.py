@@ -14,7 +14,7 @@ def run(prog, jit):
                        env=dict(os.environ, FUMOLA_JIT="1" if jit else "0"), timeout=3600)
     m = re.findall(r'"chunks .*"', r.stdout)
     if not m:
-        return None, (r.stdout + r.stderr)[-600:], time.time() - t
+        return None, f"exit {r.returncode}: " + (r.stdout + r.stderr)[-600:], time.time() - t
     return m[-1], r.stderr.strip()[-400:], time.time() - t
 
 def parse(line):

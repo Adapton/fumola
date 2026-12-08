@@ -23,6 +23,9 @@ pub trait Machine {
     fn call(&mut self, f: Value_, arg: Value_) -> Result<Value_, Interruption>;
     /// The context the machine is running in.
     fn ctx(&mut self) -> CtxId;
+    /// A variable not in the environment, resolved as the machine's `var_step` resolves it: a definition of the
+    /// context (a module's top-level name, for one).
+    fn var(&mut self, ctx: &CtxId, x: &fumola_syntax::ast::Id) -> Result<Value_, Interruption>;
 }
 
 /// A compiler, installed for the thread.
@@ -83,6 +86,10 @@ impl<'a, A: Active> Machine for Mach<'a, A> {
     }
     fn ctx(&mut self) -> CtxId {
         self.0.defs().active_ctx.clone()
+    }
+    fn var(&mut self, ctx: &CtxId, x: &fumola_syntax::ast::Id) -> Result<Value_, Interruption> {
+        let fd = crate::vm_def::resolve_def(self.0.defs(), ctx, false, x)?;
+        crate::vm_def::def_as_value(self.0.defs(), x, &fd.def)
     }
 }
 

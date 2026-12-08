@@ -2,6 +2,14 @@
 //! uses (`--log-warn eval <program> -i <files...>`), the same imports and prelude, the value printed as the CLI
 //! prints it. FUMOLA_JIT=0 runs it interpreted, for the comparison; the compiler's counts go to stderr.
 fn main() {
+    // the interpreter recurses deeply on long lists: run on a thread with a big stack, as the tests do
+    let t = std::thread::Builder::new().stack_size(2 << 30).spawn(run).expect("a thread");
+    if t.join().is_err() {
+        std::process::exit(2)
+    }
+}
+
+fn run() {
     let args: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with("--log")).collect();
     let (prog, files) = match args.iter().position(|a| a == "eval") {
         Some(i) => {

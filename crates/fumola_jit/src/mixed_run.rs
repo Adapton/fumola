@@ -33,6 +33,8 @@ pub struct MHost {
     mach: Vec<*mut (dyn Machine + 'static)>,
     scratch: Vec<(usize, i64)>,
     pending: Option<Interruption>,
+    /// definitions resolved by the machine, by context and name
+    defs: HashMap<(CtxId, fumola_syntax::ast::Id), Value_>,
     pub stats: Stats,
 }
 
@@ -141,7 +143,7 @@ impl Jit {
         let linker = linker(&engine).map_err(|e| format!("link: {:#}", e))?;
         let store = Store::new(
             &engine,
-            MHost { vals: vec![Value::Unit.share(), Value::Bool(true).share(), Value::Bool(false).share()], frames: vec![], mach: vec![], scratch: vec![], pending: None, stats: Stats::default() },
+            MHost { vals: vec![Value::Unit.share(), Value::Bool(true).share(), Value::Bool(false).share()], frames: vec![], mach: vec![], scratch: vec![], pending: None, defs: HashMap::new(), stats: Stats::default() },
         );
         Ok(Rc::new(Jit { linker, engine, store: RefCell::new(Some(store)), cache: RefCell::new(HashMap::new()), refusals: RefCell::new(HashMap::new()) }))
     }
@@ -372,13 +374,28 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<MHost>> {
         Ok(h.enc(r))
     })?;
     l.func_wrap("fumola", "env", |mut c: Caller<'_, MHost>, k: i32| -> wasmtime::Result<i64> {
-        let h = c.data_mut();
-        let id = h.frame().meta.ids[k as usize].clone();
-        let v = match h.frame().env.get(&id) {
-            Some(v) => v.fast_clone(),
-            None => return err(&format!("a free variable `{}` not in the body's environment", id.string.as_str())),
+        let (id, ctx, found) = {
+            let h = c.data_mut();
+            let id = h.frame().meta.ids[k as usize].clone();
+            let found = h.frame().env.get(&id).map(|v| v.fast_clone());
+            (id, h.frame().ctx.clone(), found)
         };
-        Ok(h.enc(v))
+        let v = match found {
+            Some(v) => v,
+            None => {
+                // a definition of the context (a module's top-level name), resolved by the machine once per context
+                let cached = c.data().defs.get(&(ctx.clone(), id.clone())).cloned();
+                match cached {
+                    Some(v) => v,
+                    None => {
+                        let v = with_machine(&mut c, |m| m.var(&ctx, &id))?;
+                        c.data_mut().defs.insert((ctx, id), v.fast_clone());
+                        v
+                    }
+                }
+            }
+        };
+        Ok(c.data_mut().enc(v))
     })?;
     l.func_wrap("fumola", "dset", |mut c: Caller<'_, MHost>, k: i32, v: i64| {
         c.data_mut().scratch.push((k as usize, v));
