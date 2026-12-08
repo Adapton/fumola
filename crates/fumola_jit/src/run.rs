@@ -118,6 +118,10 @@ fn prim(name: &str, arg: &Value) -> wasmtime::Result<Value_> {
         Value::Tuple(vs) => vs.iter().cloned().collect(),
         _ => vec![arg.clone().share()],
     };
+    prim_parts(name, &parts)
+}
+
+fn prim_parts(name: &str, parts: &[Value_]) -> wasmtime::Result<Value_> {
     let nat = |v: &Value_| -> wasmtime::Result<usize> {
         match &**v {
             Value::Nat(n) => n.to_usize().ok_or_else(|| wasmtime::Error::msg("an index past usize")),
@@ -254,6 +258,18 @@ pub fn main(m: &super::Module) -> Result<Value_, String> {
         }
         let v = h.dec(a);
         let r = prim(&name, &v)?;
+        Ok(h.enc(r))
+    }).map(|_| ()))?;
+    w(linker.func_wrap("fumola", "prim2", |mut c: Caller<'_, Host>, id: i32, a: i64, b: i64| -> wasmtime::Result<i64> {
+        let h = c.data_mut();
+        let name = h.prims[id as usize].clone();
+        let r = prim_parts(&name, &[h.dec(a), h.dec(b)])?;
+        Ok(h.enc(r))
+    }).map(|_| ()))?;
+    w(linker.func_wrap("fumola", "prim3", |mut c: Caller<'_, Host>, id: i32, a: i64, b: i64, x: i64| -> wasmtime::Result<i64> {
+        let h = c.data_mut();
+        let name = h.prims[id as usize].clone();
+        let r = prim_parts(&name, &[h.dec(a), h.dec(b), h.dec(x)])?;
         Ok(h.enc(r))
     }).map(|_| ()))?;
     // (M2) the graph's operations, through the same engine methods the interpreter calls

@@ -109,6 +109,8 @@ const IMPORTS: &str = r#"  (import "fumola" "bin" (func $h_bin (param i32 i64 i6
   (import "fumola" "index" (func $h_index (param i64 i64) (result i64)))
   (import "fumola" "size" (func $h_size (param i64) (result i64)))
   (import "fumola" "prim" (func $h_prim (param i32 i64) (result i64)))
+  (import "fumola" "prim2" (func $h_prim2 (param i32 i64 i64) (result i64)))
+  (import "fumola" "prim3" (func $h_prim3 (param i32 i64 i64 i64) (result i64)))
   (import "fumola" "sym" (func $h_sym (param i32) (result i64)))
   (import "fumola" "symcall" (func $h_symcall (param i64 i64) (result i64)))
   (import "fumola" "put" (func $h_put (param i64 i64) (result i64)))
@@ -390,11 +392,20 @@ fn exp(cx: &mut Cx, e: &Exp_) -> Result<String, String> {
             Exp::Dot(obj, field) if field.0.id.0.string.as_str() == "size" => Ok(format!("(call $h_size {})", exp(cx, obj)?)),
             Exp::Prim(Ok(p)) => {
                 let id = cx.prim(&format!("{:?}", p));
-                let a = match args(arg).len() {
-                    1 => exp(cx, &args(arg)[0])?,
-                    _ => exp(cx, arg)?,
-                };
-                Ok(format!("(call $h_prim (i32.const {}) {})", id, a))
+                // two or three arguments go to the runtime as they are, not packed into a tuple first
+                let xs = args(arg);
+                match xs.len() {
+                    1 => Ok(format!("(call $h_prim (i32.const {}) {})", id, exp(cx, &xs[0])?)),
+                    2 => Ok(format!("(call $h_prim2 (i32.const {}) {} {})", id, exp(cx, &xs[0])?, exp(cx, &xs[1])?)),
+                    3 => Ok(format!(
+                        "(call $h_prim3 (i32.const {}) {} {} {})",
+                        id,
+                        exp(cx, &xs[0])?,
+                        exp(cx, &xs[1])?,
+                        exp(cx, &xs[2])?
+                    )),
+                    _ => Ok(format!("(call $h_prim (i32.const {}) {})", id, exp(cx, arg)?)),
+                }
             }
             Exp::Var(id) => {
                 let name = id.0.id.0.string.to_string();
