@@ -27,9 +27,11 @@ module {
     /// `xs`'s elements, then `ys`'s.
     public func concat(xs, ys) { prim "arrayConcat" (xs, ys) };
 
-    /// The array sorted, stably, by the order `<=` has (Nat, Int, symbols,
-    /// booleans, and tuples of these component by component): an array of
-    /// `(element, symbol)` pairs sorts by its elements, symbols breaking ties.
+    /// The array sorted, stably: Nat, Int, booleans, symbols as far as Fumola
+    /// orders them, and tuples of these component by component, so an array
+    /// of `(element, symbol)` pairs sorts by its elements, symbols breaking
+    /// ties. Two elements it cannot order (a Nat and a Bool, two distinct `Id`
+    /// symbols) are a type mismatch.
     public func sort(xs) { prim "arraySort" xs };
 
     /// Each primitive on a small array, and the array unchanged after all of
