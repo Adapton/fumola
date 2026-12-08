@@ -1093,12 +1093,20 @@ module {
     else chunkInputFrom(a, k, i + 1, first, prim "arrayPushBack" (cur, a[i]), out)
   };
 
+  /// A leaf chunk's sort, a thunk of its own named by the chunk, made here so that its closure holds only these three: a
+  /// parent made again (its children changed, or the whole sort run again on a new root) finds an unchanged chunk sorted
+  /// already. Made inside chunkTreeSort_, its closure held that call's tree too, which a removal of the root changes, so
+  /// every leaf was sorted again (^ticket(996): all 9,999 elements at K=10).
+  func leafSorted<X>(name : Symbol, elems : [(Symbol, X)], nil : ChunkList_<X>) : ChunkList<X> {
+    force(`chunkSort(name) := thunk { sortedChunkCell(name, elems, nil) })
+  };
+
   /// mergeSort of a level tree of chunks into a chunk stream: each leaf chunk sorted in one step, each merge a chunk at a
   /// time with its output cut by the same rule, inductive or cartesian as the strategy cell says.
   public func chunkTreeSort_<X>(t : ?SeqTree_<[(Symbol, X)]>, k : Nat) : ChunkList_<X> {
     let nil = `(nilChunks) := thunk { null };
     if (t == null) { return nil };
-    let leaf = func(name : Symbol, elems : [(Symbol, X)]) : ChunkList<X> { sortedChunkCell(name, elems, nil) };
+    let leaf = func(name : Symbol, elems : [(Symbol, X)]) : ChunkList<X> { leafSorted(name, elems, nil) };
     switch (mergeStrategy()) {
       case (#cartesian)
         `result := thunk {

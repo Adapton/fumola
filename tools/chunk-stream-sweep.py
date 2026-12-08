@@ -30,15 +30,18 @@ do {
 ''' + setcell + '''  let size = ''' + str(size) + '''; let k = ''' + str(k) + ''';
   let raw = R.generateRandomInput(10, size);
   let array = ''' + ('M.stickyInput(raw)' if STICKY else 'raw') + ''';
-  let rootAt = do {
-    var i = 1; var best = 1; var bestLevel = 0;
-    while (i < size) { let l = prim "symbolLevel" (raw[i].0); if (l > bestLevel) { bestLevel := l; best := i }; i += 1 };
-    best
+  // the element at the highest gap, by recursion (no var: always let, ^ticket(996))
+  func highest(i : Nat, best : Nat, bestLevel : Nat) : Nat {
+    if (i >= size) best
+    else { let l = prim "symbolLevel" (raw[i].0); if (l > bestLevel) highest(i + 1, i, l) else highest(i + 1, best, bestLevel) }
   };
+  let rootAt = highest(1, 1, 0);
+
   let chunks = M.chunkInput(array, k);
-  let list_ = `ListFromArray := thunk { do within space `inputList { List.fromIter(chunks.vals()) } };
-  let list = force list_;
-  let tree_ = `LevelTreeFromList := thunk { do within space `inputTree { M.fromList(list) } };
+  // the list's head in a pointer of its own, which the tree reads and a removal can edit: a removal from the first chunk
+  // edits the head (it once began at the second cell, list!.next, and missed the first chunk's elements)
+  let head = do within space `inputList { `inputHead := List.fromIter(chunks.vals()) };
+  let tree_ = `LevelTreeFromList := thunk { do within space `inputTree { M.fromList(@(head)) } };
   let sorted_ = `Sorted := thunk { do within space `mergeSort { M.chunkTreeSort_(force tree_, k) } };
   let output_ = `Output := thunk { M.chunkStreamVals(force (force sorted_), []) };
   let ok0 = (force output_) == prim "arraySort" (vals(raw, 0, []));
@@ -48,14 +51,14 @@ do {
     let s = ''' + ('M.stickySymbol(raw[p].0)' if STICKY else 'raw[p].0') + ''';
     A.scratch(thunk {
       let m0 = count(`forceBeginCacheMiss); let r0 = count(`reevaluations); let e0 = peekN(`chunkElements); let g0 = peekN(`chunkMerged);
-      M.chunkRemove(list!.next, s);
+      M.chunkRemove(head, s);
       let got = force output_;
       debug_show((count(`forceBeginCacheMiss) - m0, count(`reevaluations) - r0, peekN(`chunkElements) - e0, peekN(`chunkMerged) - g0))
         # (if (got == without(raw, raw[p].0, 0, [])) "" else "WRONG")
     })
   };
-  var out = "chunks " # debug_show(chunks.size()) # " cells " # debug_show(cellsOut) # " nodes " # debug_show(built) # (if ok0 "" else " WRONG")
+  let out = "chunks " # debug_show(chunks.size()) # " cells " # debug_show(cellsOut) # " nodes " # debug_show(built) # (if ok0 "" else " WRONG")
     # " root " # debug_show(rootAt) # ":" # one(rootAt);''' + "".join(f'''
-  out := out # " " # debug_show({p}) # ":" # one({p});''' for p in positions) + '''
+  let out = out # " " # debug_show({p}) # ":" # one({p});''' for p in positions) + '''
   out
 }''')
