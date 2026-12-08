@@ -520,7 +520,7 @@ fn exp_(cx: &mut Cx, e: &Exp_) -> Result<String, Unsupported> {
                     _ => format!("(call $h_prim (i32.const {}) {})", id, exp(cx, arg)),
                 }
             }
-            Exp::QuotedAst(_) | Exp::Call(..) | Exp::Dot(..) => return Err(Unsupported),
+            Exp::QuotedAst(_) | Exp::Call(..) => return Err(Unsupported),
             _ if self_call(cx, f) => {
                 let n = cx.me.as_ref().unwrap().1;
                 let xs = if n == 1 { vec![arg.clone()] } else { args(arg) };
