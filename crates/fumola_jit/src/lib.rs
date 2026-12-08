@@ -1,11 +1,15 @@
-//! Fumola compiled to Wasm (^ticket(1004); docs/wasm-compiler.md). M0: a program's numbers, `if`, `let` and
-//! recursive functions, compiled to a Wasm text module whose values are 64-bit integers. A form the compiler does not
-//! cover is an error naming it; the full design falls back to the interpreter there instead.
+//! Fumola compiled to Wasm (^ticket(1004); docs/wasm-compiler.md).
 //!
-//! Nat arithmetic stays exact: an operation that would leave 0 .. 2^63 (a subtraction below zero, an overflow) traps,
-//! and the caller treats a trap as "not compiled" and runs the interpreter.
+//! **Values are tagged 64-bit words.** An odd word is a small Nat, `n << 1 | 1`, for n < 2^62. An even word is a
+//! handle, `index << 1`, to a value the runtime keeps (index 0 is `()`). Bools are the small Nats 0 and 1. So
+//! arithmetic on small numbers runs in Wasm, and the rest goes to the runtime: tuples, arrays, the array primitives,
+//! big numbers, `==` on structures.
+//!
+//! **M0:** numbers, `if`, `let`, recursive functions. **M1:** tuples, arrays, `a[i]`, `a.size()`, projections,
+//! `let (x, y) = e`, and `prim "..."` calls. A form not covered is an error naming it; the full design runs the
+//! interpreter there instead.
 
-use fumola_syntax::ast::{BinOp, Dec, Delim, Exp, Exp_, Function, Literal, Pat, Pat_, RelOp, UnOp};
+use fumola_syntax::ast::{BinOp, Dec, Dec_, Delim, Exp, Exp_, Function, Literal, Pat, Pat_, ProjIndex, RelOp, UnOp};
 use std::collections::HashMap;
 use std::fmt::Write;
 
@@ -15,9 +19,11 @@ pub struct Module {
     pub wat: String,
     /// the compiled functions, by name, and their arity
     pub funcs: Vec<(String, usize)>,
+    /// the primitives the module calls, by the index it passes for each
+    pub prims: Vec<String>,
 }
 
-/// Parse and compile a program: function declarations, then expressions; the last expression is `main`'s value.
+/// Parse and compile a program: function declarations, then the rest; the last expression is `main`'s value.
 pub fn compile_source(src: &str) -> Result<Module, String> {
     let prog = fumola::check::parse(src).map_err(|e| format!("parse: {:?}", e))?;
     compile_decs(&prog)
@@ -29,7 +35,8 @@ struct Fn {
 
 struct Cx<'a> {
     funcs: &'a HashMap<String, Fn>,
-    locals: Vec<String>, // params first, then lets, in order of declaration
+    prims: &'a mut Vec<String>,
+    locals: usize,
     scope: Vec<(String, usize)>,
 }
 
@@ -37,9 +44,18 @@ impl<'a> Cx<'a> {
     fn lookup(&self, x: &str) -> Option<usize> {
         self.scope.iter().rev().find(|(n, _)| n == x).map(|(_, i)| *i)
     }
-    fn fresh(&mut self, x: &str) -> usize {
-        self.locals.push(x.to_string());
-        self.locals.len() - 1
+    fn fresh(&mut self) -> usize {
+        self.locals += 1;
+        self.locals - 1
+    }
+    fn prim(&mut self, name: &str) -> usize {
+        match self.prims.iter().position(|p| p == name) {
+            Some(i) => i,
+            None => {
+                self.prims.push(name.to_string());
+                self.prims.len() - 1
+            }
+        }
     }
 }
 
@@ -47,7 +63,11 @@ fn unsupported<T>(what: &str) -> Result<T, String> {
     Err(format!("not compiled: {}", what))
 }
 
-/// A pattern of plain variables: `x`, `(x)`, `x : T`, or a tuple of those.
+fn tag(n: i64) -> String {
+    format!("(i64.const {})", (n << 1) | 1)
+}
+
+/// A pattern of plain variables: `x`, `(x)`, `x : T`, `_`, or a tuple of those.
 fn pat_vars(p: &Pat_) -> Result<Vec<String>, String> {
     match &p.0 {
         Pat::Var(id) => Ok(vec![id.0.string.to_string()]),
@@ -64,11 +84,73 @@ fn pat_vars(p: &Pat_) -> Result<Vec<String>, String> {
     }
 }
 
-fn compile_decs(decs: &Delim<fumola_syntax::ast::Dec_>) -> Result<Module, String> {
-    // the functions first (they may call each other, and themselves)
+/// The runtime's functions, which compiled code imports.
+const IMPORTS: &str = r#"  (import "fumola" "bin" (func $h_bin (param i32 i64 i64) (result i64)))
+  (import "fumola" "rel" (func $h_rel (param i32 i64 i64) (result i64)))
+  (import "fumola" "tuple" (func $h_tuple (result i64)))
+  (import "fumola" "array" (func $h_array (result i64)))
+  (import "fumola" "push" (func $h_push (param i64 i64) (result i64)))
+  (import "fumola" "finish" (func $h_finish (param i64) (result i64)))
+  (import "fumola" "proj" (func $h_proj (param i64 i32) (result i64)))
+  (import "fumola" "index" (func $h_index (param i64 i64) (result i64)))
+  (import "fumola" "size" (func $h_size (param i64) (result i64)))
+  (import "fumola" "prim" (func $h_prim (param i32 i64) (result i64)))
+"#;
+
+/// Arithmetic and comparison, inline on two small Nats, else the runtime's: a result out of 0 .. 2^62 goes to the
+/// runtime too, which keeps Nat exact (big numbers, and Int below zero).
+const ARITH: &str = r#"  (func $small2 (param $a i64) (param $b i64) (result i32)
+    (i32.wrap_i64 (i64.and (i64.and (local.get $a) (local.get $b)) (i64.const 1))))
+  (func $fits (param $n i64) (result i32)
+    (i32.and (i64.ge_s (local.get $n) (i64.const 0)) (i64.lt_s (local.get $n) (i64.const 0x3fffffffffffffff))))
+  (func $add (param $a i64) (param $b i64) (result i64) (local $n i64)
+    (if (result i64) (call $small2 (local.get $a) (local.get $b))
+      (then (local.set $n (i64.add (i64.shr_s (local.get $a) (i64.const 1)) (i64.shr_s (local.get $b) (i64.const 1))))
+            (if (result i64) (call $fits (local.get $n))
+              (then (i64.or (i64.shl (local.get $n) (i64.const 1)) (i64.const 1)))
+              (else (call $h_bin (i32.const 0) (local.get $a) (local.get $b)))))
+      (else (call $h_bin (i32.const 0) (local.get $a) (local.get $b)))))
+  (func $sub (param $a i64) (param $b i64) (result i64) (local $n i64)
+    (if (result i64) (call $small2 (local.get $a) (local.get $b))
+      (then (local.set $n (i64.sub (i64.shr_s (local.get $a) (i64.const 1)) (i64.shr_s (local.get $b) (i64.const 1))))
+            (if (result i64) (call $fits (local.get $n))
+              (then (i64.or (i64.shl (local.get $n) (i64.const 1)) (i64.const 1)))
+              (else (call $h_bin (i32.const 1) (local.get $a) (local.get $b)))))
+      (else (call $h_bin (i32.const 1) (local.get $a) (local.get $b)))))
+  (func $mul (param $a i64) (param $b i64) (result i64) (local $x i64) (local $y i64)
+    (local.set $x (i64.shr_s (local.get $a) (i64.const 1)))
+    (local.set $y (i64.shr_s (local.get $b) (i64.const 1)))
+    (if (result i64) (i32.and (call $small2 (local.get $a) (local.get $b))
+                              (i32.and (i64.lt_u (local.get $x) (i64.const 0x7fffffff)) (i64.lt_u (local.get $y) (i64.const 0x7fffffff))))
+      (then (i64.or (i64.shl (i64.mul (local.get $x) (local.get $y)) (i64.const 1)) (i64.const 1)))
+      (else (call $h_bin (i32.const 2) (local.get $a) (local.get $b)))))
+  (func $div (param $a i64) (param $b i64) (result i64)
+    (if (result i64) (i32.and (call $small2 (local.get $a) (local.get $b)) (i64.ne (local.get $b) (i64.const 1)))
+      (then (i64.or (i64.shl (i64.div_u (i64.shr_s (local.get $a) (i64.const 1)) (i64.shr_s (local.get $b) (i64.const 1))) (i64.const 1)) (i64.const 1)))
+      (else (call $h_bin (i32.const 3) (local.get $a) (local.get $b)))))
+  (func $mod (param $a i64) (param $b i64) (result i64)
+    (if (result i64) (i32.and (call $small2 (local.get $a) (local.get $b)) (i64.ne (local.get $b) (i64.const 1)))
+      (then (i64.or (i64.shl (i64.rem_u (i64.shr_s (local.get $a) (i64.const 1)) (i64.shr_s (local.get $b) (i64.const 1))) (i64.const 1)) (i64.const 1)))
+      (else (call $h_bin (i32.const 4) (local.get $a) (local.get $b)))))
+  (func $bool (param $c i32) (result i64) (i64.or (i64.shl (i64.extend_i32_u (local.get $c)) (i64.const 1)) (i64.const 1)))
+  (func $truthy (param $v i64) (result i32) (i64.eq (local.get $v) (i64.const 3)))
+"#;
+
+fn rel_fn(op: &RelOp) -> (&'static str, i32) {
+    match op {
+        RelOp::Eq => ("i64.eq", 0),
+        RelOp::Neq => ("i64.ne", 1),
+        RelOp::Lt => ("i64.lt_s", 2),
+        RelOp::Gt => ("i64.gt_s", 3),
+        RelOp::Le => ("i64.le_s", 4),
+        RelOp::Ge => ("i64.ge_s", 5),
+    }
+}
+
+fn compile_decs(decs: &Delim<Dec_>) -> Result<Module, String> {
     let mut funcs: HashMap<String, Fn> = HashMap::new();
     let mut order: Vec<(String, Function)> = vec![];
-    let mut rest: Vec<fumola_syntax::ast::Dec_> = vec![];
+    let mut rest: Vec<Dec_> = vec![];
     for d in decs.vec.iter() {
         match &d.0 {
             Dec::Func(f) => {
@@ -79,44 +161,44 @@ fn compile_decs(decs: &Delim<fumola_syntax::ast::Dec_>) -> Result<Module, String
             _ => rest.push(d.clone()),
         }
     }
-    let mut wat = String::from("(module\n");
+    let mut prims: Vec<String> = vec![];
+    let mut body_wat = String::new();
     let mut sigs = vec![];
     for (name, f) in order.iter() {
-        let params = &funcs[name].params;
-        let mut cx = Cx { funcs: &funcs, locals: params.clone(), scope: vec![] };
+        let params = funcs[name].params.clone();
+        let mut cx = Cx { funcs: &funcs, prims: &mut prims, locals: params.len(), scope: vec![] };
         for (i, p) in params.iter().enumerate() {
             cx.scope.push((p.clone(), i));
         }
         let body = exp(&mut cx, &f.exp)?;
-        let _ = write!(wat, "  (func ${} ", name);
+        let _ = write!(body_wat, "  (func ${} ", name);
         for _ in params.iter() {
-            wat.push_str("(param i64) ");
+            body_wat.push_str("(param i64) ");
         }
-        wat.push_str("(result i64)");
-        for _ in params.len()..cx.locals.len() {
-            wat.push_str(" (local i64)");
+        body_wat.push_str("(result i64)");
+        for _ in params.len()..cx.locals {
+            body_wat.push_str(" (local i64)");
         }
-        wat.push_str(" (local $t i64)");
-        let _ = writeln!(wat, "\n    {})", body);
+        body_wat.push_str(" (local $la i64) (local $ra i64)");
+        let _ = writeln!(body_wat, "\n    {})", body);
         sigs.push((name.clone(), params.len()));
     }
-    // main: the remaining declarations, as a block
-    let mut cx = Cx { funcs: &funcs, locals: vec![], scope: vec![] };
+    let mut cx = Cx { funcs: &funcs, prims: &mut prims, locals: 0, scope: vec![] };
     let body = block(&mut cx, &rest)?;
-    wat.push_str("  (func (export \"main\") (result i64)");
-    for _ in 0..cx.locals.len() {
-        wat.push_str(" (local i64)");
+    body_wat.push_str("  (func (export \"main\") (result i64)");
+    for _ in 0..cx.locals {
+        body_wat.push_str(" (local i64)");
     }
-    wat.push_str(" (local $t i64)");
-    let _ = writeln!(wat, "\n    {})", body);
-    wat.push_str(")\n");
-    Ok(Module { wat, funcs: sigs })
+    body_wat.push_str(" (local $la i64) (local $ra i64)");
+    let _ = writeln!(body_wat, "\n    {})", body);
+    let wat = format!("(module\n{}{}{})\n", IMPORTS, ARITH, body_wat);
+    Ok(Module { wat, funcs: sigs, prims })
 }
 
-/// A block's declarations in order: `let x = e;` binds a local; an expression's value is dropped unless it is last.
-fn block(cx: &mut Cx, decs: &[fumola_syntax::ast::Dec_]) -> Result<String, String> {
+/// A block's declarations in order: `let p = e;` binds locals; an expression's value is dropped unless it is last.
+fn block(cx: &mut Cx, decs: &[Dec_]) -> Result<String, String> {
     if decs.is_empty() {
-        return Ok("(i64.const 0)".into()); // ()
+        return Ok("(i64.const 0)".into());
     }
     let depth = cx.scope.len();
     let mut out = String::new();
@@ -134,12 +216,21 @@ fn block(cx: &mut Cx, decs: &[fumola_syntax::ast::Dec_]) -> Result<String, Strin
             Dec::Let(p, e) => {
                 let v = exp(cx, e)?;
                 let xs = pat_vars(p)?;
-                if xs.len() != 1 {
-                    return unsupported("a let of a tuple");
+                let is_tuple = !matches!(strip_pat(p), Pat::Var(_) | Pat::Wild);
+                if !is_tuple {
+                    let slot = cx.fresh();
+                    let _ = write!(out, "(local.set {} {}) ", slot, v);
+                    cx.scope.push((xs[0].clone(), slot));
+                } else {
+                    // let (x, y) = e: the tuple in a local, each component projected from it
+                    let tup = cx.fresh();
+                    let _ = write!(out, "(local.set {} {}) ", tup, v);
+                    for (k, x) in xs.iter().enumerate() {
+                        let slot = cx.fresh();
+                        let _ = write!(out, "(local.set {} (call $h_proj (local.get {}) (i32.const {}))) ", slot, tup, k);
+                        cx.scope.push((x.clone(), slot));
+                    }
                 }
-                let slot = cx.fresh(&xs[0]);
-                cx.scope.push((xs[0].clone(), slot));
-                let _ = write!(out, "(local.set {} {}) ", slot, v);
                 if last {
                     out.push_str("(i64.const 0)");
                 }
@@ -151,29 +242,46 @@ fn block(cx: &mut Cx, decs: &[fumola_syntax::ast::Dec_]) -> Result<String, Strin
     Ok(format!("(block (result i64) {})", out))
 }
 
-fn args(e: &Exp_) -> Vec<Exp_> {
+fn strip_pat(p: &Pat_) -> &Pat {
+    match &p.0 {
+        Pat::Paren(q) | Pat::AnnotPat(q, _) => strip_pat(q),
+        other => other,
+    }
+}
+
+fn strip(e: &Exp_) -> &Exp {
     match &e.0 {
+        Exp::Paren(f) | Exp::Annot(_, f, _) => strip(f),
+        other => other,
+    }
+}
+
+fn args(e: &Exp_) -> Vec<Exp_> {
+    match strip(e) {
         Exp::Tuple(Delim { vec, .. }) => vec.iter().cloned().collect(),
-        Exp::Paren(inner) => match &inner.0 {
-            Exp::Tuple(Delim { vec, .. }) => vec.iter().cloned().collect(),
-            _ => vec![inner.clone()],
-        },
         _ => vec![e.clone()],
     }
 }
 
-/// A Nat result checked to stay in 0 .. 2^63: a negative one traps (a subtraction below zero, or an overflow).
-fn nat_checked(v: String) -> String {
-    format!("(block (result i64) {v} local.tee $t i64.const 0 i64.lt_s (if (then unreachable)) local.get $t)", v = v)
+/// A tuple or an array made in the runtime, its elements pushed in order.
+fn build(cx: &mut Cx, start: &str, xs: &[Exp_]) -> Result<String, String> {
+    let mut s = format!("(call {})", start);
+    for x in xs.iter() {
+        s = format!("(call $h_push {} {})", s, exp(cx, x)?);
+    }
+    Ok(format!("(call $h_finish {})", s))
 }
 
 fn exp(cx: &mut Cx, e: &Exp_) -> Result<String, String> {
     match &e.0 {
         Exp::Literal(Literal::Nat(s)) => {
-            let n: i64 = s.replace('_', "").parse().map_err(|_| "a Nat literal past 2^63".to_string())?;
-            Ok(format!("(i64.const {})", n))
+            let n: i64 = s.replace('_', "").parse().map_err(|_| "a Nat literal past 2^62".to_string())?;
+            if n >= (1i64 << 62) {
+                return unsupported("a Nat literal past 2^62");
+            }
+            Ok(tag(n))
         }
-        Exp::Literal(Literal::Bool(b)) => Ok(format!("(i64.const {})", *b as i64)),
+        Exp::Literal(Literal::Bool(b)) => Ok(tag(*b as i64)),
         Exp::Literal(Literal::Unit) => Ok("(i64.const 0)".into()),
         Exp::Paren(e) | Exp::Annot(_, e, _) => exp(cx, e),
         Exp::Var(id) => {
@@ -185,38 +293,34 @@ fn exp(cx: &mut Cx, e: &Exp_) -> Result<String, String> {
         }
         Exp::Bin(a, op, b) => {
             let (a, b) = (exp(cx, a)?, exp(cx, b)?);
-            Ok(match op {
-                BinOp::Add => nat_checked(format!("(i64.add {} {})", a, b)),
-                BinOp::Sub => nat_checked(format!("(i64.sub {} {})", a, b)),
-                BinOp::Mul => format!("(i64.mul {} {})", a, b), // (an overflow is not caught here: M0's tests stay small)
-                BinOp::Div => format!("(i64.div_u {} {})", a, b),
-                BinOp::Mod => format!("(i64.rem_u {} {})", a, b),
+            let f = match op {
+                BinOp::Add => "$add",
+                BinOp::Sub => "$sub",
+                BinOp::Mul => "$mul",
+                BinOp::Div => "$div",
+                BinOp::Mod => "$mod",
                 _ => return unsupported("a binary operator other than + - * / %"),
-            })
+            };
+            Ok(format!("(call {} {} {})", f, a, b))
         }
         Exp::Rel(a, op, b) => {
             let (a, b) = (exp(cx, a)?, exp(cx, b)?);
-            let o = match op {
-                RelOp::Eq => "i64.eq",
-                RelOp::Neq => "i64.ne",
-                RelOp::Lt => "i64.lt_s",
-                RelOp::Gt => "i64.gt_s",
-                RelOp::Le => "i64.le_s",
-                RelOp::Ge => "i64.ge_s",
-            };
-            Ok(format!("(i64.extend_i32_u ({} {} {}))", o, a, b))
+            let (o, k) = rel_fn(op);
+            // inline on two small Nats (the tag keeps their order), else the runtime's comparison
+            Ok(format!(
+                "(block (result i64) {a} {b} (local.set $ra) (local.set $la) \
+                 (if (result i64) (call $small2 (local.get $la) (local.get $ra)) \
+                   (then (call $bool ({o} (local.get $la) (local.get $ra)))) \
+                   (else (call $h_rel (i32.const {k}) (local.get $la) (local.get $ra)))))",
+                a = a,
+                b = b,
+                o = o,
+                k = k
+            ))
         }
-        Exp::Not(a) | Exp::Un(UnOp::Not, a) => Ok(format!("(i64.extend_i32_u (i64.eqz {}))", exp(cx, a)?)),
-        Exp::And(a, b) => Ok(format!(
-            "(if (result i64) (i32.wrap_i64 {}) (then {}) (else (i64.const 0)))",
-            exp(cx, a)?,
-            exp(cx, b)?
-        )),
-        Exp::Or(a, b) => Ok(format!(
-            "(if (result i64) (i32.wrap_i64 {}) (then (i64.const 1)) (else {}))",
-            exp(cx, a)?,
-            exp(cx, b)?
-        )),
+        Exp::Not(a) | Exp::Un(UnOp::Not, a) => Ok(format!("(i64.xor {} (i64.const 2))", exp(cx, a)?)),
+        Exp::And(a, b) => Ok(format!("(if (result i64) (call $truthy {}) (then {}) (else {}))", exp(cx, a)?, exp(cx, b)?, tag(0))),
+        Exp::Or(a, b) => Ok(format!("(if (result i64) (call $truthy {}) (then {}) (else {}))", exp(cx, a)?, tag(1), exp(cx, b)?)),
         Exp::If(c, t, f) => {
             let c = exp(cx, c)?;
             let t = exp(cx, t)?;
@@ -224,45 +328,57 @@ fn exp(cx: &mut Cx, e: &Exp_) -> Result<String, String> {
                 Some(f) => exp(cx, f)?,
                 None => "(i64.const 0)".into(),
             };
-            Ok(format!("(if (result i64) (i32.wrap_i64 {}) (then {}) (else {}))", c, t, f))
+            Ok(format!("(if (result i64) (call $truthy {}) (then {}) (else {}))", c, t, f))
         }
         Exp::Block(decs) => block(cx, &decs.vec.iter().cloned().collect::<Vec<_>>()),
         Exp::Do(inner) => exp(cx, inner),
-        Exp::Call(f, _, arg) => {
-            let name = match &f.0 {
-                Exp::Var(id) => id.0.id.0.string.to_string(),
-                _ => return unsupported("a call of something but a named function"),
-            };
-            let arity = match cx.funcs.get(&name) {
-                Some(f) => f.params.len(),
-                None => return unsupported(&format!("a call of `{}`, not a compiled function", name)),
-            };
-            let xs = args(arg);
-            if xs.len() != arity {
-                return unsupported(&format!("a call of `{}` with {} arguments for {}", name, xs.len(), arity));
+        Exp::Tuple(Delim { vec, .. }) => {
+            let xs: Vec<Exp_> = vec.iter().cloned().collect();
+            if xs.is_empty() {
+                return Ok("(i64.const 0)".into());
             }
-            let mut s = format!("(call ${}", name);
-            for x in xs.iter() {
-                s.push(' ');
-                s.push_str(&exp(cx, x)?);
-            }
-            s.push(')');
-            Ok(s)
+            build(cx, "$h_tuple", &xs)
         }
+        Exp::Array(_, Delim { vec, .. }) => {
+            let xs: Vec<Exp_> = vec.iter().cloned().collect();
+            build(cx, "$h_array", &xs)
+        }
+        Exp::Index(a, i) => Ok(format!("(call $h_index {} {})", exp(cx, a)?, exp(cx, i)?)),
+        Exp::Proj(t, ProjIndex::Usize(k)) => Ok(format!("(call $h_proj {} (i32.const {}))", exp(cx, t)?, k)),
+        Exp::Call(f, _, arg) => match strip(f) {
+            Exp::Dot(obj, field) if field.0.id.0.string.as_str() == "size" => Ok(format!("(call $h_size {})", exp(cx, obj)?)),
+            Exp::Prim(Ok(p)) => {
+                let id = cx.prim(&format!("{:?}", p));
+                let a = match args(arg).len() {
+                    1 => exp(cx, &args(arg)[0])?,
+                    _ => exp(cx, arg)?,
+                };
+                Ok(format!("(call $h_prim (i32.const {}) {})", id, a))
+            }
+            Exp::Var(id) => {
+                let name = id.0.id.0.string.to_string();
+                let arity = match cx.funcs.get(&name) {
+                    Some(f) => f.params.len(),
+                    None => return unsupported(&format!("a call of `{}`, not a compiled function", name)),
+                };
+                // one parameter takes the argument whole (a tuple, if that is what is passed)
+                let xs = if arity == 1 { vec![arg.clone()] } else { args(arg) };
+                if xs.len() != arity {
+                    return unsupported(&format!("a call of `{}` with {} arguments for {}", name, xs.len(), arity));
+                }
+                let mut s = format!("(call ${}", name);
+                for x in xs.iter() {
+                    s.push(' ');
+                    s.push_str(&exp(cx, x)?);
+                }
+                s.push(')');
+                Ok(s)
+            }
+            _ => unsupported("a call of something but a named function, a primitive or .size()"),
+        },
         _ => unsupported(&format!("{:?}", std::mem::discriminant(&e.0))),
     }
 }
 
 #[cfg(feature = "run")]
-pub mod run {
-    //! Running a compiled module: wasmtime, its `main`.
-    use wasmtime::{Engine, Instance, Module as WModule, Store};
-    pub fn main(m: &super::Module) -> Result<i64, String> {
-        let engine = Engine::default();
-        let module = WModule::new(&engine, &m.wat).map_err(|e| format!("wasm: {}", e))?;
-        let mut store = Store::new(&engine, ());
-        let inst = Instance::new(&mut store, &module, &[]).map_err(|e| format!("instance: {}", e))?;
-        let f = inst.get_typed_func::<(), i64>(&mut store, "main").map_err(|e| e.to_string())?;
-        f.call(&mut store, ()).map_err(|e| format!("trap: {}", e))
-    }
-}
+pub mod run;

@@ -13,7 +13,9 @@ run = ["dep:wasmtime"]
 [dependencies]
 fumola_syntax = { path = "../fumola_syntax" }
 fumola = { path = "../fumola" }
+fumola_semantics = { path = "../fumola_semantics" }
+im-rc = { version = "15.1.0", features = ["serde"] }
+num-bigint = { version = "0.4.3", features = ["serde"] }
+num-traits = "0.2.15"
 wasmtime = { version = "25.0.3", optional = true }
 
-[dev-dependencies]
-fumola_semantics = { path = "../fumola_semantics" }
