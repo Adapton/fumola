@@ -5,9 +5,10 @@ import sys, random, os
 # and the repair's own counters read; the scratch then puts the graph back for the next removal. Each repaired output is checked
 # against the input's elements, sorted.
 #   python3 tools/repair-sweep.py <strategy> <size> <count | all | at:p,q,...> > /tmp/x.fumola
-# strategy: inductive, cartesian (lazyMergeSort_ over the level tree), treap (lazyTreapSort_), eager (eagerMergeSort). The
-# balanced sorts are not here: they take the input's length as an argument, fixed when they are built, and a length kept up
-# to date is a fold over the input that a removal re-walks.
+# strategy: inductive, cartesian (lazyMergeSort_ over the level tree), treap (lazyTreapSort_), eager (eagerMergeSort);
+# balanced, balanced-cartesian, balanced-treap (^ticket(995)): the balanced cut over the input list, its length the level
+# tree's size (levelTree.treeSize, a size at each node), so a removal changes O(log n) size cells and the sort sees the new
+# length; plus the placeholders (STICKY), empty leaves to the tree, cells to the cut, never removed.
 # STICKY=L: sticky ancestors (^ticket(992)), as in tools/sort-diff-sweep.py.
 # The line starts with the graph's size after the build (nodes) and the input's cells (elements plus placeholders).
 # Each removal reports (misses, reevaluations, hits, edgesAligned, signalings, elements sorted in chunks, chunks sorted,
@@ -19,13 +20,17 @@ rng = random.Random(7)
 if count.startswith("at:"): positions = [int(p) for p in count[3:].split(",")]
 elif count == "all": positions = list(range(2, size + 1))
 else: positions = sorted(rng.sample(range(2, size + 1), int(count)))
-setcell = "  let _ = `lazyMergeSort(`strategy) := #cartesian;\n" if strategy in ("cartesian", "chunked-cartesian", "stream-cartesian") else ""
+setcell = "  let _ = `lazyMergeSort(`strategy) := #cartesian;\n" if strategy in ("cartesian", "chunked-cartesian", "stream-cartesian", "balanced-cartesian") else ""
 if STICKY: setcell += f"  M.setStickyLevel({int(STICKY)});\n"
 sort, vals = {
     "inductive": ("M.lazyMergeSort_(force tree_)", "lazyVals(LazyList.takeN_(sorted, size).0, 0, [])"),
     "cartesian": ("M.lazyMergeSort_(force tree_)", "lazyVals(LazyList.takeN_(sorted, size).0, 0, [])"),
     "treap": ("M.lazyTreapSort_(force tree_)", "pairVals(M.treapToArray(force sorted), 0, [])"),
     "eager": ("M.eagerMergeSort(force tree_)", "pairVals(M.intoArray(sorted), 0, [])"),
+    # ^ticket(995): the balanced sorts, their length the tree's size (size_, below)
+    "balanced": ("M.balancedMergeSort_(list, (force size_) + (array.size() - raw.size()))", "lazyVals(LazyList.takeN_(sorted, size).0, 0, [])"),
+    "balanced-cartesian": ("M.balancedMergeSort_(list, (force size_) + (array.size() - raw.size()))", "lazyVals(LazyList.takeN_(sorted, size).0, 0, [])"),
+    "balanced-treap": ("M.balancedTreapSort_(list, (force size_) + (array.size() - raw.size()))", "pairVals(M.treapToArray(force sorted), 0, [])"),
     # ^ticket(996): CHUNK=K, subtrees below level K sorted as one chunk (levelTree.chunkedMergeSort_)
     "chunked-inductive": (f"M.chunkedMergeSort_(force tree_, {int(os.environ.get('CHUNK', '0'))})", "lazyVals(LazyList.takeN_(sorted, size).0, 0, [])"),
     "chunked-cartesian": (f"M.chunkedMergeSort_(force tree_, {int(os.environ.get('CHUNK', '0'))})", "lazyVals(LazyList.takeN_(sorted, size).0, 0, [])"),
@@ -63,6 +68,7 @@ do {
   let list_ = `ListFromArray := thunk { do within space `inputList { List.fromIter(array.vals()) } };
   let list = force list_;
   let tree_ = `LevelTreeFromList := thunk { do within space `inputTree { M.fromList(list) } };
+  let size_ = `TreeSize := thunk { do within space `treeSize { M.treeSize(force tree_) } };
   let sorted_ = `Sorted := thunk { do within space `mergeSort { ''' + sort + ''' } };
   let output_ = `Output := thunk { let sorted = force sorted_; ''' + vals + ''' };
   let _ = force output_;

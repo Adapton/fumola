@@ -1164,6 +1164,17 @@ module {
     if (i >= a.size()) acc else chunkWithout(a, s, i + 1, if (a[i].0 == s) acc else prim "arrayPushBack" (acc, a[i]))
   };
 
+  /// A sequence's length as its level tree's size, summed through reduce_ (^ticket(995)): each node's size is its own named
+  /// thunk (reduce_'s recLeft and recRight), so a removal changes the sizes on its path only, O(log n) cells, where a fold
+  /// over the list would walk it all again. The two functions are the module's own, so a run made again closes over the
+  /// same values and finds every untouched node's size where it left it. Elements only: a placeholder is an empty leaf, so a
+  /// caller counting cells (balancedSortRun) adds the placeholders, whose number no removal changes.
+  public func treeSize<X>(t : ?SeqTree_<X>) : Nat {
+    switch t { case null 0; case (?r) reduce_(r, 0, sizeOne, sizeAdd) }
+  };
+  func sizeOne<X>(_s : Symbol, _x : X) : Nat { 1 };
+  func sizeAdd(_s : Symbol, a : Nat, b : Nat) : Nat { a + b };
+
   /// mergeSort by a balanced split (^report(85), ^ticket(990); Matthew, 2026-12-07: "introduce an intermediary inductive step for
   /// mergeSort ... we first splitBalanced into a left and right, where the left and right have roughly the same size").
   ///
