@@ -123,7 +123,8 @@ impl MHost {
             Value::Bool(false) => return 4,
             _ => {}
         }
-        (((Shared::as_ptr(v) as usize) << 2) | 2) as i64
+        // widened before the shift: on wasm32 a usize is 32 bits, and an address past 1 GB lost its top bits
+        ((((Shared::as_ptr(v) as usize) as u64) << 2) | 2) as i64
     }
     /// whether a word is a borrowed address
     pub fn is_ptr(w: i64) -> bool {
@@ -137,7 +138,7 @@ impl MHost {
     pub fn val(&self, w: i64) -> &Value {
         if Self::is_ptr(w) {
             // safety: a borrowed word's value is kept alive by its container for the run (see `borrow`)
-            unsafe { &*(((w as usize) >> 2) as *const Value) }
+            unsafe { &*(((w as u64) >> 2) as usize as *const Value) }
         } else {
             &self.vals[Self::slot(w)]
         }
@@ -151,7 +152,7 @@ impl MHost {
             Value::Bool(true).share()
         } else if Self::is_ptr(w) {
             // safety: as `val`
-            unsafe { Shared::clone_from_ptr(((w as usize) >> 2) as *const Value) }
+            unsafe { Shared::clone_from_ptr(((w as u64) >> 2) as usize as *const Value) }
         } else {
             self.vals[Self::slot(w)].clone()
         }

@@ -61,6 +61,7 @@ jobs:
         run: |
           set -o pipefail
           ulimit -s unlimited
+          lscpu | grep -E 'Model name|^CPU\(s\)' || true
           ROUNDS=3 COUNT=30 timeout 9000 python3 tools/mono-bench.py target/release/fumola-mixed mono-out 500:9 1000:10 10000:6,14 20000:6,10,14,18 30000:6,10,14,18 40000:6,10,14,18 50000:6,10,14,18 100000:6,10,14,18 2>&1 | tee mono.txt
       - uses: actions/upload-artifact@v4
         if: always()
