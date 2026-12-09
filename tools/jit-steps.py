@@ -7,7 +7,7 @@ HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.join(HERE, "..
 BIN = sys.argv[1]
 MODS = sorted(os.path.join(dp, f)[len(ROOT) + 1:] for dp, _, fs in os.walk(os.path.join(ROOT, "fumola")) for f in fs if f.endswith(".fumola"))
 COUNT = int(os.environ.get("COUNT", "30")); ROUNDS = int(os.environ.get("ROUNDS", "3"))
-VARIANTS = [("interp", "0", "0"), ("steps0", "1", "0"), ("steps1", "1", "1"), ("steps2", "1", "2")]
+VARIANTS = [("interp", "0", "0"), ("steps0", "1", "0"), ("steps1", "1", "1"), ("steps2", "1", "2"), ("steps3", "1", "3")]
 
 def run(prog, jit, steps):
     env = dict(os.environ, FUMOLA_JIT=jit, FUMOLA_JIT_STEPS=steps)

@@ -177,12 +177,18 @@ pub mod prof {
     thread_local! {
         pub static PROF: RefCell<Option<P>> = RefCell::new(None);
     }
+    /// whether `start` ran: every import's guard reads only this when profiling is off (not the thread-local)
+    static ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     pub fn start() {
+        ON.store(true, std::sync::atomic::Ordering::Relaxed);
         PROF.with(|p| *p.borrow_mut() = Some(P { stack: vec![INTERP], last: Instant::now(), ns: [0; 37], switches: 0, snaps: vec![] }));
         fumola_semantics::vm_jit::set_clock_hook(Some(tick));
     }
     #[inline]
     pub fn enter(cat: usize) {
+        if !ON.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         PROF.with(|p| {
             if let Some(p) = p.borrow_mut().as_mut() {
                 let now = Instant::now();
@@ -196,6 +202,9 @@ pub mod prof {
     }
     #[inline]
     pub fn leave() {
+        if !ON.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         PROF.with(|p| {
             if let Some(p) = p.borrow_mut().as_mut() {
                 let now = Instant::now();

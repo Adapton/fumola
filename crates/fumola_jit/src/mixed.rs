@@ -26,7 +26,7 @@ fn arith() -> String {
         .replace("(func $truthy (param $v i64) (result i32) (i64.eq (local.get $v) (i64.const 3)))",
                  "(func $truthy (param $v i64) (result i32) (i64.eq (local.get $v) (i64.const 2)))")
 }
-use fumola_syntax::ast::{BinOp, Dec, Delim, Exp, Exp_, Function, Id, Literal, Pat, Pat_, ProjIndex, UnOp};
+use fumola_syntax::ast::{BinOp, CasesPos, Dec, Delim, Exp, Exp_, Function, Id, Literal, Pat, Pat_, ProjIndex, UnOp};
 use std::fmt::Write;
 
 /// What the compiled code's indices name, for the runtime's side of the imports.
@@ -109,10 +109,11 @@ const IMPORTS: &str = r#"  (import "fumola" "bin" (func $h_bin (param i32 i64 i6
 "#;
 
 /// Which of the boundary changes are on (FUMOLA_JIT_STEPS, default all): 0 none, 1 in-place pushes, 2 also calls
-/// by `entry` and inline patterns. For timing the steps against each other in one job, on one runner.
+/// by `entry` and inline patterns, 3 also switches on a tuple without building it. For timing the steps against each
+/// other in one job, on one runner.
 pub fn steps() -> u32 {
     static S: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *S.get_or_init(|| std::env::var("FUMOLA_JIT_STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(2))
+    *S.get_or_init(|| std::env::var("FUMOLA_JIT_STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(3))
 }
 
 /// How often a name appears in an expression's printed form (as a quoted string: every Id prints its name so).
@@ -536,6 +537,82 @@ fn inline_pat(cx: &mut Cx, p: &Pat_, v: usize) -> Option<(String, bool)> {
     }
 }
 
+/// Whether `inline_pat` takes a pattern (the same cases, without compiling it).
+fn inlineable(p: &Pat_) -> bool {
+    match strip_pat(p) {
+        Pat::Wild | Pat::Var(_) => true,
+        Pat::Literal(Literal::Null) | Pat::Literal(Literal::Bool(_)) | Pat::Literal(Literal::Unit) => true,
+        Pat::Literal(Literal::Nat(n)) => n.replace('_', "").parse::<i64>().map(|n| n < (1i64 << 40)).unwrap_or(false),
+        Pat::Optional(q) => inlineable(q),
+        Pat::Tuple(Delim { vec, .. }) => vec.iter().all(inlineable),
+        _ => false,
+    }
+}
+
+/// Step 3: `switch (a, b, ...)` where every case is `_` or a tuple of inline patterns. The components go to locals
+/// and each case tests them one by one, so the tuple is never built (a `tuple`, a `push` each and a `finish`), nor
+/// taken apart again (a `proj` each, per case). `None` for any other switch.
+fn tuple_switch(cx: &mut Cx, scrut: &Exp_, cases: &CasesPos, tail: bool) -> Option<String> {
+    if steps() < 3 {
+        return None;
+    }
+    let comps = match strip(scrut) {
+        Exp::Tuple(Delim { vec, .. }) if vec.len() >= 2 => vec.iter().cloned().collect::<Vec<Exp_>>(),
+        _ => return None,
+    };
+    let cs = cases.cases()?;
+    let fits = cs.vec.iter().all(|c| match strip_pat(&c.0.pat) {
+        Pat::Wild => true,
+        Pat::Tuple(Delim { vec, .. }) => vec.len() == comps.len() && vec.iter().all(inlineable),
+        _ => false,
+    });
+    if !fits {
+        return None;
+    }
+    let mut out = String::new();
+    let mut slots = vec![];
+    for e in comps.iter() {
+        let v = exp(cx, e);
+        let slot = cx.fresh();
+        let _ = write!(out, "(local.set {} {}) ", slot, v);
+        slots.push(slot);
+    }
+    let and = |a: String, b: String| format!("(if (result i32) {} (then {}) (else (i32.const 0)))", a, b);
+    let mut body = String::new();
+    for c in cs.vec.iter() {
+        let depth = cx.scope.len();
+        let (test, can_fail) = match strip_pat(&c.0.pat) {
+            Pat::Tuple(Delim { vec, .. }) => {
+                let qs: Vec<Pat_> = vec.iter().cloned().collect();
+                let mut parts = vec![];
+                let mut can_fail = false;
+                for (q, slot) in qs.iter().zip(slots.iter()) {
+                    let (t, f) = inline_pat(cx, q, *slot)?;
+                    can_fail |= f;
+                    parts.push(t);
+                }
+                let mut test = String::from("(i32.const 1)");
+                for t in parts.into_iter().rev() {
+                    test = if test == "(i32.const 1)" { t } else { and(t, test) };
+                }
+                (test, can_fail)
+            }
+            _ => ("(i32.const 1)".to_string(), false),
+        };
+        let b = if tail { exp_tail(cx, &c.0.exp) } else { exp(cx, &c.0.exp) };
+        cx.scope.truncate(depth);
+        if can_fail {
+            let _ = write!(body, "(if {} (then (br $sw {}))) ", test, b);
+        } else {
+            // a test that cannot fail may still bind as it goes: run it, then the body
+            let _ = write!(body, "(drop {}) (br $sw {}) ", test, b);
+            break;
+        }
+    }
+    let _ = write!(out, "(block $sw (result i64) {} unreachable)", body);
+    Some(format!("(block (result i64) {})", out))
+}
+
 fn block(cx: &mut Cx, decs: &[fumola_syntax::ast::Dec_], tail: bool) -> Result<String, Unsupported> {
     if decs.is_empty() {
         return Ok("(i64.const 0)".into());
@@ -691,6 +768,9 @@ fn exp_(cx: &mut Cx, e: &Exp_) -> Result<String, Unsupported> {
         }
         Exp::Switch(scrut, cases) => {
             let tail = cx.tail;
+            if let Some(s) = tuple_switch(cx, scrut, cases, tail) {
+                return Ok(s);
+            }
             let v = exp(cx, scrut);
             let slot = cx.fresh();
             let mut out = format!("(local.set {} {}) ", slot, v);

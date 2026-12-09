@@ -117,3 +117,52 @@ fn the_merges_patterns_are_inline_and_it_has_an_entry() {
     assert!(w.contains("(export \"entry\")"), "{}", w);
     assert_eq!(w.matches('(').count(), w.matches(')').count(), "balanced");
 }
+
+// Step 3: a switch on a tuple literal tests its components where they are, never building the tuple.
+const PAIR: &str = r#"
+func f(a : ?Nat, b : ?Nat) : Nat {
+  switch (a, b) {
+    case (null, null) 0;
+    case (?x, null) x;
+    case (null, ?y) y;
+    case (?x, ?y) x + y;
+  }
+};
+"#;
+
+#[test]
+fn a_switch_on_a_pair_builds_no_tuple() {
+    let w = wat(PAIR, "f");
+    // the body alone: `entry` takes the call's argument apart with `proj`, as every entry does
+    let body = &w[w.find("(func $body").unwrap()..w.find("(func (export \"run\")").unwrap()];
+    assert!(!body.contains("(call $h_tuple"), "{}", w);
+    assert!(!body.contains("(call $h_match"), "{}", w);
+    assert!(!body.contains("(call $h_proj"), "{}", w);
+    assert_eq!(w.matches('(').count(), w.matches(')').count(), "balanced");
+}
+
+#[test]
+fn a_case_naming_the_whole_pair_builds_it() {
+    let src = r#"
+func f(a : ?Nat, b : ?Nat) : Nat {
+  switch (a, b) {
+    case (null, _) 0;
+    case p 1;
+  }
+};
+"#;
+    let w = wat(src, "f");
+    assert!(w.contains("(call $h_tuple"), "{}", w);
+}
+
+#[test]
+fn the_benchs_chunk_merge_builds_no_pair_to_switch_on() {
+    let src = cut("fumola/collections/levelTree.fumola", "chunkMerge<X>");
+    let w = wat(&src, "chunkMerge");
+    // both `switch (xc, yc)`: neither builds the pair. Step 2 built 7 tuples and took 16 projections; the 5 left are
+    // call arguments, and the 8 projections take apart what calls return
+    let body = &w[w.find("(func $body").unwrap()..w.find("(func (export \"run\")").unwrap()];
+    assert_eq!(body.matches("(call $h_tuple").count(), 5, "{}", w);
+    assert_eq!(body.matches("(call $h_proj").count(), 8, "{}", w);
+    assert_eq!(w.matches('(').count(), w.matches(')').count(), "balanced");
+}
