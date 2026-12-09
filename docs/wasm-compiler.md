@@ -180,3 +180,20 @@ Repair medians in ms, from one runner:
 The plain sort at 10,000 elements went from 102 ms at step 0 to 54.6 ms at step 2. Every variant's counts agree with the interpreter's.
 
 Next, with one chunk: `index` (22% of the read-out), `proj`, `apush` and `size`, all crossing as reference-counted values.
+
+### Unboxing 3: a switch on a tuple, without the tuple (81511c8, run 48318131198)
+
+The merge switches on `(xc, yc)` twice per element, and each switch built the pair (`tuple`, a `push` each, `finish`) to take it apart again (a `proj` per case). Now a switch on a tuple literal whose cases are `_` or tuples of inline patterns puts the components in locals and tests them in place (`tuple_switch`). The merge's body went from 7 tuple builds and 16 projections to 5 and 8. The profiler's guard also reads one static flag when profiling is off.
+
+Repair medians in ms, all five variants in one job:
+
+| Configuration | Interpreted | Step 0 | Step 1 | Step 2 | Step 3 |
+|---|---|---|---|---|---|
+| 1,000 elements, K = 4 | 29.9 | 9.49 | 9.20 | 7.42 | 7.29 |
+| 1,000 elements, K = 12 | 19.1 | 2.16 | 1.65 | 1.64 | 1.62 |
+| 10,000 elements, K = 6 | 148 | 36.3 | 32.5 | 25.6 | 25.2 |
+| 10,000 elements, K = 16 | 238 | 30.9 | 21.0 | 20.6 | 20.5 |
+
+Step 3 is within what three rounds can tell apart for a repair; the build at K = 6 is about 6% faster (497 to 468 ms). Counts agree in every variant.
+
+So removing crossings one kind at a time has reached its limit. The next design avoids conversion: the runtime compiled to Wasm, compiled code linked to it, one representation in one memory, compiled code calling the runtime's functions as plain Wasm calls and reading nothing directly at first. The go/no-go is how much slower the runtime runs as Wasm (`tools/runtime-wasm.py`, `runtime-wasm.yml`).
