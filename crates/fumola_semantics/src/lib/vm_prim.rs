@@ -84,6 +84,7 @@ pub fn call_prim_function<A: Active>(
         ArrayConcat => array::concat(active, args),
         ArraySort => array::sort(active, args),
         ClockMicros => {
+            crate::vm_jit::clock_tick();
             *active.cont() = Cont::Value_(Value::Nat(clock_micros().into()).into());
             Ok(Step {})
         }

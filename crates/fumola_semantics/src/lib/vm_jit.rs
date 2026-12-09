@@ -48,6 +48,22 @@ thread_local! {
     static COMPILED: RefCell<Option<Rc<dyn Compiled>>> = RefCell::new(None);
 }
 
+thread_local! {
+    static CLOCK_HOOK: std::cell::Cell<Option<fn()>> = std::cell::Cell::new(None);
+}
+
+/// For a profiler: a function called each time the program reads the clock (`prim "clockMicros"`), so it can cut its
+/// own counts where the program cuts its timings.
+pub fn set_clock_hook(f: Option<fn()>) {
+    CLOCK_HOOK.with(|h| h.set(f));
+}
+
+pub(crate) fn clock_tick() {
+    if let Some(f) = CLOCK_HOOK.with(|h| h.get()) {
+        f()
+    }
+}
+
 /// Install a compiler for this thread (None to remove it).
 pub fn install(c: Option<Rc<dyn Compiled>>) {
     COMPILED.with(|h| *h.borrow_mut() = c);

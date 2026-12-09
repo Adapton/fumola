@@ -114,11 +114,13 @@ thread_local! {
 }
 
 /// Call the machine from an import, with this import's `Caller` where a nested compiled body can find it.
-fn with_machine<R>(c: &mut Caller<'_, MHost>, f: impl FnOnce(&mut dyn Machine) -> Result<R, Interruption>) -> wasmtime::Result<R> {
+fn with_machine<R>(c: &mut Caller<'_, MHost>, cat: usize, f: impl FnOnce(&mut dyn Machine) -> Result<R, Interruption>) -> wasmtime::Result<R> {
     let m = *c.data().mach.last().expect("a machine");
     CALLERS.with(|s| s.borrow_mut().push(c as *mut Caller<'_, MHost> as *mut ()));
     // safety: the machine outlives the compiled body's run, which pushed it, and is used by one caller at a time
+    prof::enter(cat);
     let r = f(unsafe { &mut *m });
+    prof::leave();
     CALLERS.with(|s| s.borrow_mut().pop());
     match r {
         Ok(v) => Ok(v),
@@ -126,6 +128,121 @@ fn with_machine<R>(c: &mut Caller<'_, MHost>, f: impl FnOnce(&mut dyn Machine) -
             c.data_mut().pending = Some(i);
             err("interrupted in the machine")
         }
+    }
+}
+
+
+/// Where the time goes (FUMOLA_JIT_PROF=1): self time by what is running, switched at each boundary between Wasm,
+/// the host imports and the machine. Off, it costs one thread-local read per boundary.
+pub mod prof {
+    use std::cell::RefCell;
+    use std::time::Instant;
+    pub const NAMES: [&str; 9] = ["interp", "wasm", "import", "deleg", "mcall", "dot", "var", "primcall", "compile"];
+    pub const INTERP: usize = 0;
+    pub const WASM: usize = 1;
+    pub const IMPORT: usize = 2;
+    pub const DELEG: usize = 3;
+    pub const MCALL: usize = 4;
+    pub const DOT: usize = 5;
+    pub const VAR: usize = 6;
+    pub const PRIMCALL: usize = 7;
+    pub const COMPILE: usize = 8;
+    pub struct P {
+        stack: Vec<usize>,
+        last: Instant,
+        pub ns: [u128; 9],
+        pub switches: u64,
+        /// the counts each time the program read the clock
+        pub snaps: Vec<[u128; 9]>,
+    }
+    thread_local! {
+        pub static PROF: RefCell<Option<P>> = RefCell::new(None);
+    }
+    pub fn start() {
+        PROF.with(|p| *p.borrow_mut() = Some(P { stack: vec![INTERP], last: Instant::now(), ns: [0; 9], switches: 0, snaps: vec![] }));
+        fumola_semantics::vm_jit::set_clock_hook(Some(tick));
+    }
+    #[inline]
+    pub fn enter(cat: usize) {
+        PROF.with(|p| {
+            if let Some(p) = p.borrow_mut().as_mut() {
+                let now = Instant::now();
+                let top = *p.stack.last().unwrap();
+                p.ns[top] += (now - p.last).as_nanos();
+                p.last = now;
+                p.stack.push(cat);
+                p.switches += 1;
+            }
+        })
+    }
+    #[inline]
+    pub fn leave() {
+        PROF.with(|p| {
+            if let Some(p) = p.borrow_mut().as_mut() {
+                let now = Instant::now();
+                let top = p.stack.pop().unwrap();
+                p.ns[top] += (now - p.last).as_nanos();
+                p.last = now;
+            }
+        })
+    }
+    /// counts as `cat` until dropped
+    pub struct Guard;
+    impl Guard {
+        #[inline]
+        pub fn new(cat: usize) -> Guard {
+            enter(cat);
+            Guard
+        }
+    }
+    impl Drop for Guard {
+        #[inline]
+        fn drop(&mut self) {
+            leave()
+        }
+    }
+    /// run `f` counted as `cat`
+    #[inline]
+    pub fn within<R>(cat: usize, f: impl FnOnce() -> R) -> R {
+        enter(cat);
+        let r = f();
+        leave();
+        r
+    }
+    /// a cut, where the program reads the clock
+    pub fn tick() {
+        PROF.with(|p| {
+            if let Some(p) = p.borrow_mut().as_mut() {
+                let now = Instant::now();
+                let top = *p.stack.last().unwrap();
+                p.ns[top] += (now - p.last).as_nanos();
+                p.last = now;
+                let ns = p.ns;
+                p.snaps.push(ns);
+            }
+        })
+    }
+    /// each cut's counts in microseconds, one line: "PROF_SNAPS a,b,...;a,b,...;..." (categories in NAMES order)
+    pub fn snaps() -> Option<String> {
+        PROF.with(|p| {
+            let b = p.borrow();
+            let p = b.as_ref()?;
+            let rows: Vec<String> = p.snaps.iter().map(|r| r.iter().map(|t| (t / 1000).to_string()).collect::<Vec<_>>().join(",")).collect();
+            Some(format!("PROF_SNAPS {}", rows.join(";")))
+        })
+    }
+    /// "name ms ..." for each category, and the number of switches
+    pub fn report() -> Option<String> {
+        PROF.with(|p| {
+            let mut b = p.borrow_mut();
+            let p = b.as_mut()?;
+            let now = Instant::now();
+            let top = *p.stack.last().unwrap();
+            p.ns[top] += (now - p.last).as_nanos();
+            p.last = now;
+            let parts: Vec<String> = NAMES.iter().zip(p.ns.iter()).map(|(n, t)| format!("{} {:.1}", n, *t as f64 / 1e6)).collect();
+            Some(format!("PROF_MS {} switches {}", parts.join(" "), p.switches))
+        })
     }
 }
 
@@ -156,6 +273,10 @@ impl Jit {
         let mut config = wasmtime::Config::new();
         config.max_wasm_stack(512 << 20);
         config.wasm_tail_call(true);
+        // FUMOLA_JIT_PERFMAP=1: name each compiled function for `perf` (/tmp/perf-<pid>.map)
+        if std::env::var("FUMOLA_JIT_PERFMAP").map(|v| v == "1").unwrap_or(false) {
+            config.profiler(wasmtime::ProfilingStrategy::PerfMap);
+        }
         let engine = Engine::new(&config).map_err(|e| e.to_string())?;
         let linker = linker(&engine).map_err(|e| format!("link: {:#}", e))?;
         let store = Store::new(
@@ -199,7 +320,9 @@ impl Jit {
             }
         }
         let t0 = std::time::Instant::now();
+        prof::enter(prof::COMPILE);
         let r = self.compile(k, body, func);
+        prof::leave();
         COMPILE_US.with(|c| c.set(c.get() + t0.elapsed().as_micros() as u64));
         r
     }
@@ -240,7 +363,7 @@ impl Jit {
             Some(f) => f,
             None => {
                 let t0 = std::time::Instant::now();
-                let inst = self.linker.instantiate(&mut c, module).map_err(other)?;
+                let inst = prof::within(prof::COMPILE, || self.linker.instantiate(&mut c, module)).map_err(other)?;
                 COMPILE_US.with(|c| c.set(c.get() + t0.elapsed().as_micros() as u64));
                 let f = inst.get_typed_func::<(), i64>(&mut c, "run").map_err(other)?;
                 if let Some(Entry::Ready(_, _, _, slot)) = self.cache.borrow_mut().get_mut(&key(body)) {
@@ -261,7 +384,9 @@ impl Jit {
             h.mach.push(unsafe { std::mem::transmute::<*mut (dyn Machine + '_), *mut (dyn Machine + 'static)>(mp) });
             h.vals.len()
         };
+        prof::enter(prof::WASM);
         let r = func.call(&mut c, ());
+        prof::leave();
         let mut cx = c.as_context_mut();
         let h = cx.data_mut();
         h.frames.pop();
@@ -315,25 +440,30 @@ pub fn eval_mixed(src: &str) -> Result<(Value_, Stats, HashMap<String, usize>), 
 fn linker(engine: &Engine) -> wasmtime::Result<Linker<MHost>> {
     let mut l: Linker<MHost> = Linker::new(engine);
     l.func_wrap("fumola", "bin", |mut c: Caller<'_, MHost>, op: i32, a: i64, b: i64| -> wasmtime::Result<i64> {
+        let _g = prof::Guard::new(prof::IMPORT);
         let h = c.data_mut();
         let r = bin(op, &h.dec(a), &h.dec(b))?;
         Ok(h.enc(r))
     })?;
     l.func_wrap("fumola", "rel", |c: Caller<'_, MHost>, op: i32, a: i64, b: i64| -> wasmtime::Result<i64> {
+        let _g = prof::Guard::new(prof::IMPORT);
         let h = c.data();
         Ok(if rel(op, &h.dec(a), &h.dec(b))? { 2 } else { 4 })
     })?;
     l.func_wrap("fumola", "tuple", |mut c: Caller<'_, MHost>| -> i64 {
+        let _g = prof::Guard::new(prof::IMPORT);
         let h = c.data_mut();
         h.vals.push(Value::Tuple(Vector::new()).share());
         ((h.vals.len() - 1) << 1) as i64
     })?;
     l.func_wrap("fumola", "array", |mut c: Caller<'_, MHost>| -> i64 {
+        let _g = prof::Guard::new(prof::IMPORT);
         let h = c.data_mut();
         h.vals.push(arr(Vector::new()));
         ((h.vals.len() - 1) << 1) as i64
     })?;
     l.func_wrap("fumola", "push", |mut c: Caller<'_, MHost>, b: i64, v: i64| -> wasmtime::Result<i64> {
+        let _g = prof::Guard::new(prof::IMPORT);
         let h = c.data_mut();
         let x = h.dec(v);
         let i = (b >> 1) as usize;
@@ -353,8 +483,10 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<MHost>> {
         h.vals[i] = next;
         Ok(b)
     })?;
-    l.func_wrap("fumola", "finish", |_c: Caller<'_, MHost>, b: i64| -> i64 { b })?;
+    l.func_wrap("fumola", "finish", |_c: Caller<'_, MHost>, b: i64| -> i64 {
+        let _g = prof::Guard::new(prof::IMPORT); b })?;
     l.func_wrap("fumola", "proj", |mut c: Caller<'_, MHost>, t: i64, k: i32| -> wasmtime::Result<i64> {
+        let _g = prof::Guard::new(prof::IMPORT);
         let h = c.data_mut();
         let x = match &*h.dec(t) {
             Value::Tuple(vs) => vs.get(k as usize).cloned().ok_or_else(|| wasmtime::Error::msg("a projection past the tuple"))?,
@@ -363,6 +495,7 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<MHost>> {
         Ok(h.enc(x))
     })?;
     l.func_wrap("fumola", "index", |mut c: Caller<'_, MHost>, a: i64, i: i64| -> wasmtime::Result<i64> {
+        let _g = prof::Guard::new(prof::IMPORT);
         let h = c.data_mut();
         let (v, k) = (h.dec(a), h.dec(i));
         let k = match &*k {
@@ -376,11 +509,13 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<MHost>> {
         Ok(h.enc(x))
     })?;
     l.func_wrap("fumola", "size", |mut c: Caller<'_, MHost>, a: i64| -> wasmtime::Result<i64> {
+        let _g = prof::Guard::new(prof::IMPORT);
         let h = c.data_mut();
         let n = array(&h.dec(a))?.len();
         Ok(h.enc(Value::Nat(BigUint::from(n)).share()))
     })?;
     l.func_wrap("fumola", "prim", |mut c: Caller<'_, MHost>, id: i32, a: i64| -> wasmtime::Result<i64> {
+        let _g = prof::Guard::new(prof::IMPORT);
         let h = c.data_mut();
         let name = h.frame().meta.prims[id as usize].clone();
         let parts: Vec<Value_> = match &*h.dec(a) {
@@ -391,18 +526,21 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<MHost>> {
         Ok(h.enc(r))
     })?;
     l.func_wrap("fumola", "prim2", |mut c: Caller<'_, MHost>, id: i32, a: i64, b: i64| -> wasmtime::Result<i64> {
+        let _g = prof::Guard::new(prof::IMPORT);
         let h = c.data_mut();
         let name = h.frame().meta.prims[id as usize].clone();
         let r = prim_parts(&name, &[h.dec(a), h.dec(b)])?;
         Ok(h.enc(r))
     })?;
     l.func_wrap("fumola", "prim3", |mut c: Caller<'_, MHost>, id: i32, a: i64, b: i64, x: i64| -> wasmtime::Result<i64> {
+        let _g = prof::Guard::new(prof::IMPORT);
         let h = c.data_mut();
         let name = h.frame().meta.prims[id as usize].clone();
         let r = prim_parts(&name, &[h.dec(a), h.dec(b), h.dec(x)])?;
         Ok(h.enc(r))
     })?;
     l.func_wrap("fumola", "env", |mut c: Caller<'_, MHost>, k: i32| -> wasmtime::Result<i64> {
+        let _g = prof::Guard::new(prof::IMPORT);
         let (id, ctx, found) = {
             let h = c.data_mut();
             let id = h.frame().meta.ids[k as usize].clone();
@@ -418,7 +556,7 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<MHost>> {
                     Some(v) => v,
                     None => {
                         c.data_mut().stats.defs_resolved += 1;
-                        let v = with_machine(&mut c, |m| m.var(&ctx, &id))?;
+                        let v = with_machine(&mut c, prof::VAR, |m| m.var(&ctx, &id))?;
                         c.data_mut().defs.insert((ctx, id), v.fast_clone());
                         v
                     }
@@ -428,9 +566,11 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<MHost>> {
         Ok(c.data_mut().enc(v))
     })?;
     l.func_wrap("fumola", "dset", |mut c: Caller<'_, MHost>, k: i32, v: i64| {
+        let _g = prof::Guard::new(prof::IMPORT);
         c.data_mut().scratch.push((k as usize, v));
     })?;
     l.func_wrap("fumola", "deleg", |mut c: Caller<'_, MHost>, k: i32| -> wasmtime::Result<i64> {
+        let _g = prof::Guard::new(prof::IMPORT);
         let (env, ctx, node) = {
             let h = c.data_mut();
             h.stats.delegations += 1;
@@ -439,10 +579,11 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<MHost>> {
             let env = h.scoped_env();
             (env, h.frame().ctx.clone(), h.frame().meta.nodes[k as usize].clone())
         };
-        let v = with_machine(&mut c, |m| m.eval(&ctx, env, &node))?;
+        let v = with_machine(&mut c, prof::DELEG, |m| m.eval(&ctx, env, &node))?;
         Ok(c.data_mut().enc(v))
     })?;
     l.func_wrap("fumola", "closure", |mut c: Caller<'_, MHost>, k: i32| -> i64 {
+        let _g = prof::Guard::new(prof::IMPORT);
         let h = c.data_mut();
         let env = h.scoped_env();
         let f = h.frame().meta.funcs[k as usize].clone();
@@ -450,6 +591,7 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<MHost>> {
         h.enc(v)
     })?;
     l.func_wrap("fumola", "match", |mut c: Caller<'_, MHost>, k: i32, v: i64| -> i64 {
+        let _g = prof::Guard::new(prof::IMPORT);
         let h = c.data_mut();
         let (pat, names) = h.frame().meta.pats[k as usize].clone();
         match fumola_semantics::vm_match::pattern_matches(Env::new(), &pat.0, h.dec(v)) {
@@ -461,6 +603,7 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<MHost>> {
         }
     })?;
     l.func_wrap("fumola", "call", |mut c: Caller<'_, MHost>, f: i64, a: i64| -> wasmtime::Result<i64> {
+        let _g = prof::Guard::new(prof::IMPORT);
         let (fv, av) = {
             let h = c.data_mut();
             h.stats.calls += 1;
@@ -489,10 +632,11 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<MHost>> {
                 }
             }
         }
-        let v = with_machine(&mut c, |m| m.call(fv, av))?;
+        let v = with_machine(&mut c, prof::MCALL, |m| m.call(fv, av))?;
         Ok(c.data_mut().enc(v))
     })?;
     l.func_wrap("fumola", "bang", |mut c: Caller<'_, MHost>, a: i64| -> wasmtime::Result<i64> {
+        let _g = prof::Guard::new(prof::IMPORT);
         let h = c.data_mut();
         let v = match &*h.dec(a) {
             Value::Option(v) => v.fast_clone(),
@@ -502,9 +646,11 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<MHost>> {
         Ok(h.enc(v))
     })?;
     l.func_wrap("fumola", "isobj", |c: Caller<'_, MHost>, a: i64| -> i32 {
+        let _g = prof::Guard::new(prof::IMPORT);
         (a & 1 == 0 && a > 4 && matches!(&*c.data().dec(a), Value::Object(_))) as i32
     })?;
     l.func_wrap("fumola", "field", |mut c: Caller<'_, MHost>, a: i64, k: i32| -> wasmtime::Result<i64> {
+        let _g = prof::Guard::new(prof::IMPORT);
         let h = c.data_mut();
         let id = h.frame().meta.ids[k as usize].clone();
         let v = match &*h.dec(a) {
@@ -517,6 +663,7 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<MHost>> {
         Ok(h.enc(v))
     })?;
     l.func_wrap("fumola", "dotm", |mut c: Caller<'_, MHost>, a: i64, k: i32| -> wasmtime::Result<i64> {
+        let _g = prof::Guard::new(prof::IMPORT);
         let (obj, field) = {
             let h = c.data_mut();
             (h.dec(a), h.frame().meta.fields[k as usize].clone())
@@ -530,22 +677,24 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<MHost>> {
             }
         }
         c.data_mut().stats.dots += 1;
-        let v = with_machine(&mut c, |m| m.dot(obj.fast_clone(), &field))?;
+        let v = with_machine(&mut c, prof::DOT, |m| m.dot(obj.fast_clone(), &field))?;
         if is_module {
             c.data_mut().members.insert(key, (obj, v.fast_clone()));
         }
         Ok(c.data_mut().enc(v))
     })?;
     l.func_wrap("fumola", "primcall", |mut c: Caller<'_, MHost>, k: i32, a: i64| -> wasmtime::Result<i64> {
+        let _g = prof::Guard::new(prof::IMPORT);
         let (f, arg) = {
             let h = c.data_mut();
             h.stats.primcalls += 1;
             (Value::PrimFunction(h.frame().meta.primfs[k as usize].clone()).share(), h.dec(a))
         };
-        let v = with_machine(&mut c, |m| m.call(f, arg))?;
+        let v = with_machine(&mut c, prof::PRIMCALL, |m| m.call(f, arg))?;
         Ok(c.data_mut().enc(v))
     })?;
     l.func_wrap("fumola", "opt", |mut c: Caller<'_, MHost>, a: i64| -> i64 {
+        let _g = prof::Guard::new(prof::IMPORT);
         let h = c.data_mut();
         let v = Value::Option(h.dec(a)).share();
         h.enc(v)

@@ -45,6 +45,12 @@ fn run() {
     } else {
         None
     };
+    // FUMOLA_JIT_PROF=1: self time by what runs (interpreted, Wasm, imports, each kind of call into the machine),
+    // cut at every clock read; works interpreted too (all of it is then "interp")
+    let profile = std::env::var("FUMOLA_JIT_PROF").map(|v| v == "1").unwrap_or(false);
+    if profile {
+        fumola_jit::mixed_run::prof::start();
+    }
     let t0 = std::time::Instant::now();
     let r = state.eval(&prog);
     let dt = t0.elapsed();
@@ -61,6 +67,10 @@ fn run() {
             println!("Error: {:?}", e);
             std::process::exit(1)
         }
+    }
+    if profile {
+        eprintln!("{}", fumola_jit::mixed_run::prof::report().unwrap_or_default());
+        eprintln!("{}", fumola_jit::mixed_run::prof::snaps().unwrap_or_default());
     }
     if let Some(j) = j {
         let st = j.stats();
