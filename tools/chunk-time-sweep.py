@@ -73,11 +73,20 @@ do {
   let tree_ = `LevelTreeFromList := thunk { do within space `inputTree { M.fromList(@(head)) } };
   let sorted_ = `Sorted := thunk { do within space `mergeSort { M.chunkTreeSort_(force tree_, k) } };
   let output_ = `Output := thunk { M.chunkStreamVals(force (force sorted_), []) };
-  let out0 = force output_;
+  // (Matthew, 2026-12-09) the output as a level tree over the sorted stream, demanded at its root: demanding is
+  // incremental too, so a repair's time is the edit's path, not a walk of every cell; in a space of its own
+  let outTree_ = `OutTree := thunk { do within space `outputTree { M.chunkStreamTree(force (force sorted_)) } };
+  let tree0 = force outTree_;
   let tb1 = clock();
-  let ok0 = out0 == nativeSorted and plainSorted == nativeSorted;
+  let out0 = force output_;
+  let ok0 = out0 == nativeSorted and plainSorted == nativeSorted and M.chunkTreeVals(tree0, []) == nativeSorted;
   let built = A.Native.size(A.Native.nodeValsNow());
   let cellsOut = M.chunkStreamCells(force (force sorted_), 0);
+  // the output checked both ways, after the clock: read out of the stream, and from the output tree
+  func check(got : [Nat], p : Nat) : Text {
+    let want = without(raw, raw[p].0, 0, []);
+    if (got == want and M.chunkTreeVals(force outTree_, []) == want) "" else "WRONG"
+  };
   let one = func(p : Nat) : Text {
     let s = ''' + ('M.stickySymbol(raw[p].0)' if STICKY else 'raw[p].0') + ''';
     A.scratch(thunk {
@@ -86,12 +95,12 @@ do {
       M.chunkRemove(head, s);
       // (a reader's question: how much is the graph, how much the work redone inside a chunk) the repair alone, to the
       // sorted stream of chunks, every cell forced; then reading it out, flattened into one array, every element in Fumola
-      let _ = M.chunkStreamCells(force (force sorted_), 0);
+      let _ = force outTree_;
       let tr = clock();
       let got = force output_;
       let t1 = clock();
       debug_show((t1 - t0, count(`forceBeginCacheMiss) - m0, count(`reevaluations) - r0, peekN(`chunkElements) - e0, peekN(`chunkMerged) - g0, tr - t0))
-        # (if (got == without(raw, raw[p].0, 0, [])) "" else "WRONG")
+        # check(got, p)
     })
   };
   let out = "chunks " # debug_show(chunks.size()) # " cells " # debug_show(cellsOut) # " nodes " # debug_show(built)

@@ -1055,6 +1055,54 @@ module {
     }
   };
 
+  /// The sorted chunk stream as a level tree (Matthew, 2026-12-09: "we should be building an output level tree (from the
+  /// sorted lazy list coming out of mergesort) and demand that tree's rebuilding --- so that demanding is incremental
+  /// too"). `fromList`'s construction over the stream's cells: each cell a leaf (its chunk, named by its first symbol),
+  /// each node a named thunk, so after an edit only the nodes over the changed cells run again; demanding the root then
+  /// costs the edit's path, not a walk of every cell. Called inside a space of its own: its names are the input tree's
+  /// symbols too.
+  public func chunkStreamTree<X>(c : ChunkList<X>) : ?SeqTree_<[(X, Symbol)]> {
+    do ? {
+      let cell = c!;
+      let (tree, _) = chunkTreeRec(force(cell.next), outLeaf(cell.name, cell.chunk), null);
+      tree
+    }
+  };
+  func outLeaf<X>(symbol : Symbol, chunk : [(X, Symbol)]) : SeqTree_<[(X, Symbol)]> {
+    symbol-`oelement := #element {symbol; element = chunk}
+  };
+  func chunkTreeRec<X>(c : ChunkList<X>, left : SeqTree_<[(X, Symbol)]>, parentLevel : ?Nat) : (SeqTree_<[(X, Symbol)]>, ChunkList<X>) {
+    switch c {
+      case null (left, null);
+      case (?cell) {
+        let symbol = cell.name;
+        let level = Prim.symbolLevel symbol;
+        if (levelLte(level, parentLevel)) {
+          let rightLeft = outLeaf(symbol, cell.chunk);
+          let (right, next) = force (symbol-`orec1 := thunk { chunkTreeRec(force(cell.next), rightLeft, ?level) });
+          let left2 = symbol-`obinary := #binary {symbol; level; left; right};
+          force (symbol-`orec2 := thunk { chunkTreeRec(next, left2, parentLevel) })
+        } else {
+          (left, c)
+        }
+      };
+    }
+  };
+  /// The tree's elements, in order (for checking a run's output, after its clock stops).
+  public func chunkTreeVals<X>(t : ?SeqTree_<[(X, Symbol)]>, acc : [X]) : [X] {
+    switch t {
+      case null acc;
+      case (?t) chunkTreeValsRec(t, acc);
+    }
+  };
+  func chunkTreeValsRec<X>(t : SeqTree_<[(X, Symbol)]>, acc : [X]) : [X] {
+    switch (@ t) {
+      case (#empty) acc;
+      case (#element(e)) chunkArrayVals(e.element, 0, acc);
+      case (#binary(b)) chunkTreeValsRec(b.right, chunkTreeValsRec(b.left, acc));
+    }
+  };
+
   /// A chunk stream's elements, in order, forced to the end.
   public func chunkStreamVals<X>(c : ChunkList<X>, acc : [X]) : [X] {
     switch c {
