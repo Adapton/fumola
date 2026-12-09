@@ -8,6 +8,7 @@ members = [
     "crates/fumola_wasm",
     "crates/fumola_jit",
     "crates/fumola_rt_probe",
+    "crates/rust_sort_probe",
    #"crates/fumola_proc_macro",
 ]
 

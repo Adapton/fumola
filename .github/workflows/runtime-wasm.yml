@@ -12,6 +12,7 @@ on:
       - "tools/runtime-wasm.py"
       - ".github/workflows/runtime-wasm.yml"
       - "crates/fumola/src/bin/fumola-eval.rs"
+      - "crates/rust_sort_probe/**"
 
 jobs:
   runtime-wasm:
@@ -48,6 +49,15 @@ jobs:
           set -o pipefail
           ulimit -s unlimited
           ROUNDS=5 COUNT=30 timeout 6000 python3 tools/runtime-wasm.py target/release/fumola-eval target/wasm32-wasip1/release/fumola-eval.wasm 500:9 1000:10 10000:6,14 2>&1 | tee runtime-wasm.txt
+      - name: An ordinary Rust sort of plain integers, native and Wasm, same runner
+        run: |
+          set -o pipefail
+          cargo build --release -p rust_sort_probe
+          cargo build --release -p rust_sort_probe --target wasm32-wasip1
+          for r in 1 2 3; do
+            ./target/release/rust-sort-probe 201 500 1000 10000
+            wasmtime run target/wasm32-wasip1/release/rust-sort-probe.wasm 201 500 1000 10000
+          done 2>&1 | tee -a runtime-wasm.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
