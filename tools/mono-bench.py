@@ -32,8 +32,11 @@ for spec in sys.argv[3:]:
         prog = subprocess.run([sys.executable, os.path.join(HERE, "chunk-time-sweep.py"), "inductive", str(size), str(k), which],
                               env=dict(os.environ, STICKY=str(k + 3)), capture_output=True, text=True, check=True).stdout
         res = {v: {"r": [], "p": [], "b": [], "counts": None, "wrong": False, "mono": ""} for v in VARIANTS}
+        res = {v: x for v, x in res.items() if v != "wasm_interp" or size <= int(os.environ.get("INTERP_MAX", "10000"))}
+        # (the runtime as Wasm, interpreting, takes minutes a run past 10,000 elements: left out there)
+        here = {n: v for n, v in VARIANTS.items() if not (n == "wasm_interp" and size > int(os.environ.get("INTERP_MAX", "10000")))}
         for _ in range(ROUNDS):
-            for name, (cmd, env) in VARIANTS.items():
+            for name, (cmd, env) in here.items():
                 reps, head, wrong, mono = run(cmd, env, prog)
                 x = res[name]
                 if not reps:

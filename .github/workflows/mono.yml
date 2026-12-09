@@ -18,7 +18,7 @@ on:
 jobs:
   mono:
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
       - name: Install latest nightly
@@ -53,7 +53,7 @@ jobs:
           RUST_MIN_STACK: "1073741824"
         run: |
           set -e
-          tools/mono-record.sh target/release/fumola-mixed mono-dump 500:9 1000:10 10000:6,14
+          tools/mono-record.sh target/release/fumola-mixed mono-dump 500:9 1000:10 10000:6,14 20000:6,10,14,18 30000:6,10,14,18 40000:6,10,14,18 50000:6,10,14,18 100000:6,10,14,18
           python3 tools/mono-link.py target/wasm32-wasip1/release/fumola-mono.wasm mono-dump mono-out
       - name: Today's compiler, the runtime as Wasm, the monolith, the monolith after wasm-opt; one runner
         env:
@@ -61,7 +61,7 @@ jobs:
         run: |
           set -o pipefail
           ulimit -s unlimited
-          ROUNDS=3 COUNT=30 timeout 6000 python3 tools/mono-bench.py target/release/fumola-mixed mono-out 500:9 1000:10 10000:6,14 2>&1 | tee mono.txt
+          ROUNDS=3 COUNT=30 timeout 9000 python3 tools/mono-bench.py target/release/fumola-mixed mono-out 500:9 1000:10 10000:6,14 20000:6,10,14,18 30000:6,10,14,18 40000:6,10,14,18 50000:6,10,14,18 100000:6,10,14,18 2>&1 | tee mono.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
