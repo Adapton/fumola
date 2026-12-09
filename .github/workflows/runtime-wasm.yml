@@ -47,7 +47,7 @@ jobs:
         run: |
           set -o pipefail
           ulimit -s unlimited
-          ROUNDS=3 COUNT=30 timeout 6000 python3 tools/runtime-wasm.py target/release/fumola-eval target/wasm32-wasip1/release/fumola-eval.wasm 1000:4,12 10000:6,16 2>&1 | tee runtime-wasm.txt
+          ROUNDS=5 COUNT=30 timeout 6000 python3 tools/runtime-wasm.py target/release/fumola-eval target/wasm32-wasip1/release/fumola-eval.wasm 500:9 1000:10 10000:6,14 2>&1 | tee runtime-wasm.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
