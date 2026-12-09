@@ -30,7 +30,10 @@ def run(prog, jit):
     rss = re.findall(r"RSS_KB (\d+)", r.stderr)
     return {"ok": bool(reps), "exit": r.returncode, "wrong": "WRONG" in line, "wall_s": round(wall, 2),
             "rss_kb": int(rss[-1]) if rss else None, **head,
-            "repair_us": [x[0] for x in reps], "counts": [x[1:5] for x in reps],
+            # (Matthew, 2026-12-09: "the output walk!") x[0] runs from the removal to the whole output read into one array
+            # (every element: the like-for-like with a sort from scratch); x[5] to the sorted stream forced, every cell
+            # (the repair alone: what keeping the output current costs a consumer that reads only part of it)
+            "repair_us": [x[0] for x in reps], "stream_us": [x[5] for x in reps], "counts": [x[1:5] for x in reps],
             "err": "" if reps else (r.stdout + r.stderr)[-800:]}
 
 print(json.dumps({"meta": {"rounds": ROUNDS, "count": COUNT, "sha": os.environ.get("GITHUB_SHA", ""), "run": os.environ.get("GITHUB_RUN_ID", ""),

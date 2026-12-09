@@ -31,7 +31,7 @@ for spec in sys.argv[3:]:
         which = "at:" + ",".join(map(str, sorted(random.Random(7).sample(range(1, size), COUNT))))
         prog = subprocess.run([sys.executable, os.path.join(HERE, "chunk-time-sweep.py"), "inductive", str(size), str(k), which],
                               env=dict(os.environ, STICKY=str(k + 3)), capture_output=True, text=True, check=True).stdout
-        res = {v: {"r": [], "p": [], "b": [], "counts": None, "wrong": False, "mono": ""} for v in VARIANTS}
+        res = {v: {"r": [], "s": [], "p": [], "b": [], "counts": None, "wrong": False, "mono": ""} for v in VARIANTS}
         res = {v: x for v, x in res.items() if v != "wasm_interp" or size <= int(os.environ.get("INTERP_MAX", "10000"))}
         # (the runtime as Wasm, interpreting, takes minutes a run past 10,000 elements: left out there)
         here = {n: v for n, v in VARIANTS.items() if not (n == "wasm_interp" and size > int(os.environ.get("INTERP_MAX", "10000")))}
@@ -43,9 +43,10 @@ for spec in sys.argv[3:]:
                     continue
                 if x["counts"] is None: x["counts"] = [r[1:5] for r in reps]
                 x["r"].append(statistics.median(r[0] for r in reps) / 1e3)
+                x["s"].append(statistics.median(r[5] for r in reps) / 1e3)   # (the repair alone, to the sorted stream; r[0] adds reading the whole output)
                 x["p"].append(head.get("plain", 0) / 1e3); x["b"].append(head.get("build", 0) / 1e3)
                 x["wrong"] |= wrong; x["mono"] = mono or x["mono"]
         base = res["native_mixed"]["counts"]
         agree = base is not None and all(res[n]["counts"] == base for n in res if res[n]["counts"] is not None)
-        cells = " ".join(f"{n} repair={statistics.median(x['r']):.2f} plain={statistics.median(x['p']):.1f} build={statistics.median(x['b']):.1f}" for n, x in res.items() if x["r"])
+        cells = " ".join(f"{n} repair={statistics.median(x['r']):.2f} stream={statistics.median(x['s']):.2f} plain={statistics.median(x['p']):.1f} build={statistics.median(x['b']):.1f}" for n, x in res.items() if x["r"])
         print(f"n={size} K={k} rounds={ROUNDS} counts_agree={agree} wrong={any(x['wrong'] for x in res.values())} {cells} | {res['mono']['mono']}", flush=True)
