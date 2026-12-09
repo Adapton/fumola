@@ -25,7 +25,7 @@ pub struct Host {
     start: std::time::Instant,
 }
 
-pub(crate) const SMALL: u64 = 1 << 62;
+pub(crate) use crate::rt::{arr, array, bin, err, int_of, num, prim, prim_parts, rel, SMALL};
 
 impl Host {
     fn enc(&mut self, v: Value_) -> i64 {
@@ -49,126 +49,6 @@ impl Host {
             self.vals[(w >> 1) as usize].clone()
         }
     }
-}
-
-pub(crate) fn err<T>(m: &str) -> wasmtime::Result<T> {
-    Err(wasmtime::Error::msg(m.to_string()))
-}
-
-pub(crate) fn int_of(v: &Value) -> Option<BigInt> {
-    match v {
-        Value::Nat(n) => Some(BigInt::from(n.clone())),
-        Value::Int(i) => Some(i.clone()),
-        _ => None,
-    }
-}
-
-pub(crate) fn num(i: BigInt) -> Value_ {
-    match i.to_biguint() {
-        Some(n) => Value::Nat(n).share(),
-        None => Value::Int(i).share(),
-    }
-}
-
-pub(crate) fn bin(op: i32, a: &Value, b: &Value) -> wasmtime::Result<Value_> {
-    let (x, y) = match (int_of(a), int_of(b)) {
-        (Some(x), Some(y)) => (x, y),
-        _ => return err("an arithmetic operation on something but numbers"),
-    };
-    Ok(match op {
-        0 => num(x + y),
-        1 => num(x - y),
-        2 => num(x * y),
-        3 if !y.is_zero() => num(x / y),
-        4 if !y.is_zero() => num(x % y),
-        _ => return err("a division by zero"),
-    })
-}
-
-pub(crate) fn rel(op: i32, a: &Value, b: &Value) -> wasmtime::Result<bool> {
-    use std::cmp::Ordering::*;
-    let ord = match (int_of(a), int_of(b)) {
-        (Some(x), Some(y)) => Some(x.cmp(&y)),
-        _ => None,
-    };
-    Ok(match (op, ord) {
-        (0, _) => a == b,
-        (1, _) => a != b,
-        (2, Some(o)) => o == Less,
-        (3, Some(o)) => o == Greater,
-        (4, Some(o)) => o != Greater,
-        (5, Some(o)) => o != Less,
-        _ => return err("an ordering of something but numbers"),
-    })
-}
-
-pub(crate) fn array(v: &Value) -> wasmtime::Result<Vector<Value_>> {
-    match v {
-        Value::Array(_, vs) => Ok(vs.clone()),
-        _ => err("an array operation on something but an array"),
-    }
-}
-
-pub(crate) fn arr(vs: Vector<Value_>) -> Value_ {
-    Value::Array(Mut::Const, vs).share()
-}
-
-fn prim(name: &str, arg: &Value) -> wasmtime::Result<Value_> {
-    let parts: Vec<Value_> = match arg {
-        Value::Tuple(vs) => vs.iter().cloned().collect(),
-        _ => vec![arg.clone().share()],
-    };
-    prim_parts(name, &parts)
-}
-
-pub(crate) fn prim_parts(name: &str, parts: &[Value_]) -> wasmtime::Result<Value_> {
-    let nat = |v: &Value_| -> wasmtime::Result<usize> {
-        match &**v {
-            Value::Nat(n) => n.to_usize().ok_or_else(|| wasmtime::Error::msg("an index past usize")),
-            _ => err("an index that is not a Nat"),
-        }
-    };
-    Ok(match name {
-        "ArrayPushBack" => {
-            let mut a = array(&parts[0])?;
-            a.push_back(parts[1].clone());
-            arr(a)
-        }
-        "ArraySplitAt" => {
-            let mut l = array(&parts[0])?;
-            let i = nat(&parts[1])?;
-            if i > l.len() {
-                return err("IndexOutOfBounds");
-            }
-            let r = l.split_off(i);
-            Value::Tuple(im_rc::vector![arr(l), arr(r)]).share()
-        }
-        "ArraySlice" => {
-            let mut a = array(&parts[0])?;
-            let (lo, hi) = (nat(&parts[1])?, nat(&parts[2])?);
-            if lo > hi || hi > a.len() {
-                return err("IndexOutOfBounds");
-            }
-            let _ = a.split_off(hi);
-            arr(a.split_off(lo))
-        }
-        "ArrayConcat" => {
-            let mut a = array(&parts[0])?;
-            a.append(array(&parts[1])?);
-            arr(a)
-        }
-        "ArraySort" => {
-            let a = array(&parts[0])?;
-            let mut xs: Vec<(BigInt, Value_)> = vec![];
-            for v in a.iter() {
-                xs.push((int_of(v).ok_or_else(|| wasmtime::Error::msg("arraySort here sorts numbers only"))?, v.clone()));
-            }
-            xs.sort_by(|p, q| p.0.cmp(&q.0));
-            arr(xs.into_iter().map(|(_, v)| v).collect())
-        }
-        "ClockMicros" => Value::Nat(BigUint::from(0u32)).share(), // (replaced in the import, which has the clock)
-        other => return err(&format!("the primitive {} is not in the compiled runtime yet", other)),
-    })
 }
 
 /// Compile with wasmtime, link the runtime, and run `main`: its value, as the interpreter would give it.

@@ -572,6 +572,10 @@ fn thunk(cx: &mut Cx, body: &Exp_) -> Result<String, String> {
 }
 
 pub mod mixed;
+/// the runtime's side of the compiled code's operations, free of wasmtime (^ticket(1005)): rt (arithmetic, primitives) and
+/// mixed_core (the state and operations), used natively by mixed_run and inside the monolithic Wasm by fumola_mono
+pub mod rt;
+pub mod mixed_core;
 /// the linking probe's runtime operations (^ticket(1005)), shared with crates/fumola_rt_probe
 pub mod probe_core;
 /// the direct-read probe's fixed layout (^ticket(1005)), shared with crates/fumola_rt_probe

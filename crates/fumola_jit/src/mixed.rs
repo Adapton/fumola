@@ -116,6 +116,18 @@ pub fn steps() -> u32 {
     *S.get_or_init(|| std::env::var("FUMOLA_JIT_STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(3))
 }
 
+/// A body's identity across runs and builds (^ticket(1005), the monolithic Wasm): FNV-1a over its generated text, which
+/// the compiler makes deterministically (it keeps vectors, never hash maps), so the runtime compiled to Wasm finds a
+/// body's precompiled function by compiling it again and hashing the text.
+pub fn wat_hash(wat: &str) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in wat.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
 /// How often a name appears in an expression's printed form (as a quoted string: every Id prints its name so).
 fn occ<T: std::fmt::Debug>(e: &T, p: &str) -> usize {
     format!("{:?}", e).matches(&format!("{:?}", p)).count()
