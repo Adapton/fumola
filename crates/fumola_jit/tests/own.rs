@@ -107,3 +107,13 @@ fn the_benchs_chunk_merge_pushes_in_place() {
     assert_eq!(w.matches("(call $h_apush").count(), 2, "{}", w);
     assert!(!w.contains("(call $body "), "{}", w);
 }
+
+#[test]
+fn the_merges_patterns_are_inline_and_it_has_an_entry() {
+    let src = cut("fumola/collections/levelTree.fumola", "chunkMerge<X>");
+    let w = wat(&src, "chunkMerge");
+    assert!(!w.contains("(call $h_match"), "{}", w);
+    assert!(w.contains("(call $h_isopt") && w.contains("(call $h_isnull"), "{}", w);
+    assert!(w.contains("(export \"entry\")"), "{}", w);
+    assert_eq!(w.matches('(').count(), w.matches(')').count(), "balanced");
+}

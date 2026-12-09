@@ -46,6 +46,8 @@ pub struct Meta {
     /// primitives called through the machine's own (`$h_primcall`), and fields read through its `Dot` (`$h_dotm`)
     pub primfs: Vec<fumola_syntax::ast::PrimFunction>,
     pub fields: Vec<fumola_syntax::ast::Id_>,
+    /// whether the module exports `entry`, taking a call's argument as is (a closure with plain-variable parameters)
+    pub entry: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -101,6 +103,9 @@ const IMPORTS: &str = r#"  (import "fumola" "bin" (func $h_bin (param i32 i64 i6
   (import "fumola" "dotm" (func $h_dotm (param i64 i32) (result i64)))
   (import "fumola" "primcall" (func $h_primcall (param i32 i64) (result i64)))
   (import "fumola" "apush" (func $h_apush (param i64 i64) (result i64)))
+  (import "fumola" "isnull" (func $h_isnull (param i64) (result i32)))
+  (import "fumola" "isopt" (func $h_isopt (param i64) (result i32)))
+  (import "fumola" "unopt" (func $h_unopt (param i64) (result i64)))
 "#;
 
 /// How often a name appears in an expression's printed form (as a quoted string: every Id prints its name so).
@@ -298,7 +303,22 @@ pub fn compile_body(body: &Exp_, func: Option<&Function>) -> Result<Body, String
         let k = id_index(&mut cx, p);
         let _ = write!(wat, " (call $h_env (i32.const {}))", k);
     }
-    wat.push_str(")))\n");
+    wat.push_str("))\n");
+    // a closure's call from compiled code: the argument as is, no environment built for the parameters
+    if plain.is_some() && func.is_some() {
+        cx.meta.entry = true;
+        wat.push_str("  (func (export \"entry\") (param $a i64) (result i64)\n    (return_call $body");
+        match params.len() {
+            1 => wat.push_str(" (local.get $a)"),
+            n => {
+                for k in 0..n {
+                    let _ = write!(wat, " (call $h_proj (local.get $a) (i32.const {}))", k);
+                }
+            }
+        }
+        wat.push_str("))\n");
+    }
+    wat.push_str(")\n");
     Ok(Body { wat, meta: cx.meta, params })
 }
 
@@ -437,6 +457,13 @@ fn bind(cx: &mut Cx, p: &Pat_, v: usize) -> Result<(String, Option<String>), Uns
             return Ok((out, None));
         }
     }
+    // patterns of null, options, tuples, literals and variables: tested inline (an i32, binding as it goes)
+    let depth = cx.scope.len();
+    match inline_pat(cx, p, v) {
+        Some((test, true)) => return Ok((String::new(), Some(test))),
+        Some((test, false)) => return Ok((format!("(drop {}) ", test), None)),
+        None => cx.scope.truncate(depth),
+    }
     let mut names = vec![];
     binds(p, &mut names).ok_or(Unsupported)?;
     let k = cx.meta.pats.len();
@@ -452,6 +479,54 @@ fn bind(cx: &mut Cx, p: &Pat_, v: usize) -> Result<(String, Option<String>), Uns
     }
     out.push_str(&format!("(if {} (then {})) ", test, binds_code));
     Ok((out, Some(test)))
+}
+
+/// A pattern tested inline against local `v`: an i32 expression that binds the pattern's variables as it tests, and
+/// whether it can fail; `None` for a form left to the runtime's matcher.
+fn inline_pat(cx: &mut Cx, p: &Pat_, v: usize) -> Option<(String, bool)> {
+    let and = |a: String, b: String| format!("(if (result i32) {} (then {}) (else (i32.const 0)))", a, b);
+    match strip_pat(p) {
+        Pat::Wild => Some(("(i32.const 1)".into(), false)),
+        Pat::Var(id) => {
+            cx.scope.push((id.0.clone(), v));
+            Some(("(i32.const 1)".into(), false))
+        }
+        Pat::Literal(Literal::Null) => Some((format!("(call $h_isnull (local.get {}))", v), true)),
+        Pat::Literal(Literal::Bool(b)) => Some((format!("(i64.eq (local.get {}) {})", v, if *b { TRUE } else { FALSE }), true)),
+        Pat::Literal(Literal::Unit) => Some(("(i32.const 1)".into(), false)),
+        Pat::Literal(Literal::Nat(n)) => {
+            let n: i64 = n.replace('_', "").parse().ok()?;
+            if n >= (1i64 << 40) {
+                return None;
+            }
+            Some((format!("(i64.eq (local.get {}) {})", v, tag(n)), true))
+        }
+        Pat::Optional(q) => {
+            let slot = cx.fresh();
+            let (t, _) = inline_pat(cx, q, slot)?;
+            let inner = format!("(block (result i32) (local.set {} (call $h_unopt (local.get {}))) {})", slot, v, t);
+            Some((and(format!("(call $h_isopt (local.get {}))", v), inner), true))
+        }
+        Pat::Tuple(Delim { vec, .. }) => {
+            let mut test = String::from("(i32.const 1)");
+            let mut can_fail = false;
+            let mut sets = String::new();
+            let qs: Vec<Pat_> = vec.iter().cloned().collect();
+            let mut parts = vec![];
+            for (k, q) in qs.iter().enumerate() {
+                let slot = cx.fresh();
+                let _ = write!(sets, "(local.set {} (call $h_proj (local.get {}) (i32.const {}))) ", slot, v, k);
+                let (t, f) = inline_pat(cx, q, slot)?;
+                can_fail |= f;
+                parts.push(t);
+            }
+            for t in parts.into_iter().rev() {
+                test = if test == "(i32.const 1)" { t } else { and(t, test) };
+            }
+            Some((format!("(block (result i32) {}{})", sets, test), can_fail))
+        }
+        _ => None,
+    }
 }
 
 fn block(cx: &mut Cx, decs: &[fumola_syntax::ast::Dec_], tail: bool) -> Result<String, Unsupported> {

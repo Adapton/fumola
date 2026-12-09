@@ -25,6 +25,15 @@ struct Frame {
     env: Env,
     ctx: CtxId,
     meta: Rc<Meta>,
+    /// a closure called by its `entry`: its own name and value, which its environment does not bind
+    me: Option<(fumola_syntax::ast::Id, Value_)>,
+}
+
+/// A compiled body's exports: `run` reads its parameters from the environment; `entry` takes a call's argument
+#[derive(Clone)]
+pub struct Funcs {
+    run: TypedFunc<(), i64>,
+    entry: Option<TypedFunc<i64, i64>>,
 }
 
 pub struct MHost {
@@ -62,6 +71,8 @@ pub struct Stats {
     /// pushes onto an owned array, and how many of them were in place
     pub apush: usize,
     pub apush_in_place: usize,
+    /// compiled closures called by `entry`, the argument as is
+    pub entries: usize,
 }
 
 thread_local! {
@@ -102,6 +113,9 @@ impl MHost {
     /// the environment for a hand-over or a closure: the body's, with the compiled scope's variables set
     fn scoped_env(&mut self) -> Env {
         let mut env = self.frame().env.fast_clone();
+        if let Some((n, f)) = &self.frame().me {
+            env.insert(n.clone(), f.fast_clone());
+        }
         let sets: Vec<(usize, i64)> = self.scratch.drain(..).collect();
         for (k, w) in sets {
             let id = self.frame().meta.ids[k].clone();
@@ -140,7 +154,7 @@ fn with_machine<R>(c: &mut Caller<'_, MHost>, cat: usize, f: impl FnOnce(&mut dy
 pub mod prof {
     use std::cell::RefCell;
     use std::time::Instant;
-    pub const NAMES: [&str; 34] = ["interp", "wasm", "import", "deleg", "mcall", "dot", "var", "primcall", "compile", "i:bin", "i:rel", "i:tuple", "i:array", "i:push", "i:finish", "i:proj", "i:index", "i:size", "i:prim", "i:prim2", "i:prim3", "i:env", "i:dset", "i:deleg", "i:closure", "i:match", "i:call", "i:bang", "i:isobj", "i:field", "i:dotm", "i:apush", "i:primcall", "i:opt"];
+    pub const NAMES: [&str; 37] = ["interp", "wasm", "import", "deleg", "mcall", "dot", "var", "primcall", "compile", "i:bin", "i:rel", "i:tuple", "i:array", "i:push", "i:finish", "i:proj", "i:index", "i:size", "i:prim", "i:prim2", "i:prim3", "i:env", "i:dset", "i:deleg", "i:closure", "i:match", "i:call", "i:bang", "i:isobj", "i:field", "i:dotm", "i:apush", "i:primcall", "i:opt", "i:isnull", "i:isopt", "i:unopt"];
     /// each host import's own category, in the linker's order (the "import" category itself is then unused)
     pub const IMPORT_BASE: usize = 9;
     pub const INTERP: usize = 0;
@@ -155,16 +169,16 @@ pub mod prof {
     pub struct P {
         stack: Vec<usize>,
         last: Instant,
-        pub ns: [u128; 34],
+        pub ns: [u128; 37],
         pub switches: u64,
         /// the counts each time the program read the clock
-        pub snaps: Vec<[u128; 34]>,
+        pub snaps: Vec<[u128; 37]>,
     }
     thread_local! {
         pub static PROF: RefCell<Option<P>> = RefCell::new(None);
     }
     pub fn start() {
-        PROF.with(|p| *p.borrow_mut() = Some(P { stack: vec![INTERP], last: Instant::now(), ns: [0; 34], switches: 0, snaps: vec![] }));
+        PROF.with(|p| *p.borrow_mut() = Some(P { stack: vec![INTERP], last: Instant::now(), ns: [0; 37], switches: 0, snaps: vec![] }));
         fumola_semantics::vm_jit::set_clock_hook(Some(tick));
     }
     #[inline]
@@ -256,7 +270,7 @@ const THRESHOLD: u32 = 2;
 enum Entry {
     Seen(u32, Exp_),
     Refused(Exp_),
-    Ready(Exp_, Rc<Meta>, Rc<WModule>, Option<TypedFunc<(), i64>>),
+    Ready(Exp_, Rc<Meta>, Rc<WModule>, Option<Funcs>),
 }
 
 pub struct Jit {
@@ -304,7 +318,7 @@ impl Jit {
     }
 
     /// The body's compiled code, compiling it now if this is its second run; None to interpret it.
-    fn prepare(&self, body: &Exp_, func: Option<&Function>) -> Option<(Rc<Meta>, Rc<WModule>, Option<TypedFunc<(), i64>>)> {
+    fn prepare(&self, body: &Exp_, func: Option<&Function>) -> Option<(Rc<Meta>, Rc<WModule>, Option<Funcs>)> {
         let k = key(body);
         {
             let mut cache = self.cache.borrow_mut();
@@ -332,7 +346,7 @@ impl Jit {
         r
     }
 
-    fn compile(&self, k: usize, body: &Exp_, func: Option<&Function>) -> Option<(Rc<Meta>, Rc<WModule>, Option<TypedFunc<(), i64>>)> {
+    fn compile(&self, k: usize, body: &Exp_, func: Option<&Function>) -> Option<(Rc<Meta>, Rc<WModule>, Option<Funcs>)> {
         match compile_body(body, func) {
             Err(why) => {
                 self.refuse(k, body, why);
@@ -358,10 +372,12 @@ impl Jit {
         body: &Exp_,
         meta: Rc<Meta>,
         module: &WModule,
-        func: Option<TypedFunc<(), i64>>,
+        func: Option<Funcs>,
         m: &mut dyn Machine,
         ctx: &CtxId,
         env: &Env,
+        arg: Option<i64>,
+        me: Option<(fumola_syntax::ast::Id, Value_)>,
     ) -> Result<Value_, Interruption> {
         let other = |e: wasmtime::Error| Interruption::Other(format!("compiled code: {:#}", e));
         let func = match func {
@@ -370,7 +386,9 @@ impl Jit {
                 let t0 = std::time::Instant::now();
                 let inst = prof::within(prof::COMPILE, || self.linker.instantiate(&mut c, module)).map_err(other)?;
                 COMPILE_US.with(|c| c.set(c.get() + t0.elapsed().as_micros() as u64));
-                let f = inst.get_typed_func::<(), i64>(&mut c, "run").map_err(other)?;
+                let run = inst.get_typed_func::<(), i64>(&mut c, "run").map_err(other)?;
+                let entry = if meta.entry { Some(inst.get_typed_func::<i64, i64>(&mut c, "entry").map_err(other)?) } else { None };
+                let f = Funcs { run, entry };
                 if let Some(Entry::Ready(_, _, _, slot)) = self.cache.borrow_mut().get_mut(&key(body)) {
                     *slot = Some(f.clone());
                 }
@@ -383,14 +401,17 @@ impl Jit {
             let mut cx = c.as_context_mut();
             let h = cx.data_mut();
             h.stats.runs += 1;
-            h.frames.push(Frame { env: env.fast_clone(), ctx: ctx.clone(), meta });
+            h.frames.push(Frame { env: env.fast_clone(), ctx: ctx.clone(), meta, me });
             // safety: popped below, before `m` goes out of scope
             let mp: *mut (dyn Machine + '_) = m;
             h.mach.push(unsafe { std::mem::transmute::<*mut (dyn Machine + '_), *mut (dyn Machine + 'static)>(mp) });
             h.vals.len()
         };
         prof::enter(prof::WASM);
-        let r = func.call(&mut c, ());
+        let r = match (arg, &func.entry) {
+            (Some(a), Some(e)) => e.call(&mut c, a),
+            _ => func.run.call(&mut c, ()),
+        };
         prof::leave();
         let mut cx = c.as_context_mut();
         let h = cx.data_mut();
@@ -411,7 +432,7 @@ impl Compiled for Jit {
         let outer = self.store.borrow_mut().take();
         Some(match outer {
             Some(mut store) => {
-                let r = self.run_in(&mut store, body, meta, &module, f, m, ctx, env);
+                let r = self.run_in(&mut store, body, meta, &module, f, m, ctx, env, None, None);
                 *self.store.borrow_mut() = Some(store);
                 r
             }
@@ -421,7 +442,7 @@ impl Compiled for Jit {
                     // safety: the import that pushed it is still running, below us on the stack
                     Some(p) => {
                         let caller = unsafe { &mut *(p as *mut Caller<'static, MHost>) };
-                        self.run_in(caller, body, meta, &module, f, m, ctx, env)
+                        self.run_in(caller, body, meta, &module, f, m, ctx, env, None, None)
                     }
                     None => return None,
                 }
@@ -576,7 +597,10 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<MHost>> {
         let (id, ctx, found) = {
             let h = c.data_mut();
             let id = h.frame().meta.ids[k as usize].clone();
-            let found = h.frame().env.get(&id).map(|v| v.fast_clone());
+            let found = h.frame().env.get(&id).map(|v| v.fast_clone()).or_else(|| match &h.frame().me {
+                Some((n, f)) if *n == id => Some(f.fast_clone()),
+                _ => None,
+            });
             (id, h.frame().ctx.clone(), found)
         };
         let v = match found {
@@ -647,13 +671,34 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<MHost>> {
             // safety: the Jit owns the store this call runs in, so it outlives the call
             let jit: &Jit = unsafe { &*jit };
             if let Some((meta, module, func)) = jit.prepare(&cf.0.content.exp, Some(&cf.0.content)) {
+                // plain-variable parameters: the argument goes to `entry` as is, in the closure's own environment
+                if meta.entry {
+                    c.data_mut().stats.direct += 1;
+                    c.data_mut().stats.entries += 1;
+                    let m = *c.data().mach.last().expect("a machine");
+                    let ctx = cf.0.ctx.clone();
+                    let body = cf.0.content.exp.fast_clone();
+                    let env = cf.0.env.fast_clone();
+                    let me = cf.0.content.name.as_ref().map(|n| (n.0.id(), fv.fast_clone()));
+                    // a slot of its own (one more reference), so the callee never pushes in place onto the caller's
+                    let a2 = { let h = c.data_mut(); let v = h.dec(a); h.enc(v) };
+                    // safety: as with_machine's
+                    let r = jit.run_in(&mut c, &body, meta, &module, func, unsafe { &mut *m }, &ctx, &env, Some(a2), me);
+                    return match r {
+                        Ok(v) => Ok(c.data_mut().enc(v)),
+                        Err(i) => {
+                            c.data_mut().pending = Some(i);
+                            err("interrupted in a compiled callee")
+                        }
+                    };
+                }
                 if let Some(env) = fumola_semantics::vm_jit::bind_call(&fv, av.fast_clone()) {
                     c.data_mut().stats.direct += 1;
                     let m = *c.data().mach.last().expect("a machine");
                     let ctx = cf.0.ctx.clone();
                     let body = cf.0.content.exp.fast_clone();
                     // safety: as with_machine's
-                    let r = jit.run_in(&mut c, &body, meta, &module, func, unsafe { &mut *m }, &ctx, &env);
+                    let r = jit.run_in(&mut c, &body, meta, &module, func, unsafe { &mut *m }, &ctx, &env, None, None);
                     return match r {
                         Ok(v) => Ok(c.data_mut().enc(v)),
                         Err(i) => {
@@ -741,6 +786,25 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<MHost>> {
         }
         let r = prim_parts("ArrayPushBack", &[h.dec(a), x])?;
         Ok(h.enc(r))
+    })?;
+    l.func_wrap("fumola", "isnull", |c: Caller<'_, MHost>, a: i64| -> i32 {
+        let _g = prof::Guard::new(prof::IMPORT_BASE + 25); // isnull
+        let h = c.data();
+        (a & 1 == 0 && a > 4 && matches!(&*h.vals[(a >> 1) as usize], Value::Null)) as i32
+    })?;
+    l.func_wrap("fumola", "isopt", |c: Caller<'_, MHost>, a: i64| -> i32 {
+        let _g = prof::Guard::new(prof::IMPORT_BASE + 26); // isopt
+        let h = c.data();
+        (a & 1 == 0 && a > 4 && matches!(&*h.vals[(a >> 1) as usize], Value::Option(_))) as i32
+    })?;
+    l.func_wrap("fumola", "unopt", |mut c: Caller<'_, MHost>, a: i64| -> wasmtime::Result<i64> {
+        let _g = prof::Guard::new(prof::IMPORT_BASE + 27); // unopt
+        let h = c.data_mut();
+        let v = match &*h.dec(a) {
+            Value::Option(v) => v.fast_clone(),
+            _ => return err("`?p` against something but an option"),
+        };
+        Ok(h.enc(v))
     })?;
     l.func_wrap("fumola", "primcall", |mut c: Caller<'_, MHost>, k: i32, a: i64| -> wasmtime::Result<i64> {
         let _g = prof::Guard::new(prof::IMPORT_BASE + 23); // primcall
