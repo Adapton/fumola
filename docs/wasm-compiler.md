@@ -197,3 +197,20 @@ Repair medians in ms, all five variants in one job:
 Step 3 is within what three rounds can tell apart for a repair; the build at K = 6 is about 6% faster (497 to 468 ms). Counts agree in every variant.
 
 So removing crossings one kind at a time has reached its limit. The next design avoids conversion: the runtime compiled to Wasm, compiled code linked to it, one representation in one memory, compiled code calling the runtime's functions as plain Wasm calls and reading nothing directly at first. The go/no-go is how much slower the runtime runs as Wasm (`tools/runtime-wasm.py`, `runtime-wasm.yml`).
+
+### One representation: the runtime as Wasm, go/no-go (run 48321321651, a3b7285)
+
+Matthew's design (^ticket(1005)): compile the runtime itself to Wasm and link compiled code to it dynamically (shared memory, table and stack pointer), so values never convert at the boundary; compiled code calls the runtime's functions as plain Wasm calls and reads nothing directly at first.
+
+The go/no-go is how much slower the runtime runs as Wasm. `fumola-eval` (the CLI's eval without the REPL) built native and for wasm32-wasip1, run under the wasmtime CLI 25.0.3, interpreted only, report 87's bench, 3 rounds interleaved in one job (`tools/runtime-wasm.py`, `runtime-wasm.yml`):
+
+| Configuration | Repair, native → Wasm | Plain sort | First run | Wasm ÷ native (repair) |
+|---|---|---|---|---|
+| 1,000 elements, K = 4 | 47.8 → 75.2 ms | 133 → 217 ms | 425 → 671 ms | 1.57 |
+| 1,000 elements, K = 12 | 33.1 → 50.1 ms | 135 → 219 ms | 54 → 83 ms | 1.51 |
+| 10,000 elements, K = 6 | 239 → 384 ms | 1,930 → 2,940 ms | 4,075 → 6,505 ms | 1.61 |
+| 10,000 elements, K = 16 | 364 → 532 ms | 1,934 → 2,935 ms | 563 → 838 ms | 1.46 |
+
+The runtime as Wasm is 1.46 to 1.63× slower, evenly across repairs, the plain sort and the first run; every count agrees with native. That is near the line drawn beforehand (under about 1.5× pays clearly; 2× or worse narrows it).
+
+What it means for a compiled repair at 10,000 elements, K = 6 (about 25 ms): the runtime's own work (graph, primitives, hand-overs; roughly 40%) would slow by about half, while the host-call share (a quarter to a half) mostly goes. The two roughly cancel, so linking alone is a modest net gain at best; the clear gain needs the next refinement too, compiled code reading the hot values (tuples, array elements, sizes) directly from fixed layouts, so most runtime calls disappear rather than just getting cheaper. With one chunk, where Rust's sort of the chunk is a large share, linking alone may lose.
