@@ -214,3 +214,19 @@ The go/no-go is how much slower the runtime runs as Wasm. `fumola-eval` (the CLI
 The runtime as Wasm is 1.46 to 1.63× slower, evenly across repairs, the plain sort and the first run; every count agrees with native. That is near the line drawn beforehand (under about 1.5× pays clearly; 2× or worse narrows it).
 
 What it means for a compiled repair at 10,000 elements, K = 6 (about 25 ms): the runtime's own work (graph, primitives, hand-overs; roughly 40%) would slow by about half, while the host-call share (a quarter to a half) mostly goes. The two roughly cancel, so linking alone is a modest net gain at best; the clear gain needs the next refinement too, compiled code reading the hot values (tuples, array elements, sizes) directly from fixed layouts, so most runtime calls disappear rather than just getting cheaper. With one chunk, where Rust's sort of the chunk is a large share, linking alone may lose.
+
+### The linking probe: Wasm-to-Wasm calls into the runtime against host calls (run 48330227804, 2d059e8)
+
+The other half of the go/no-go: what a crossing costs when the runtime is Wasm and compiled code calls it Wasm to Wasm. The operations compiled code calls most are written once (`fumola_jit/src/probe_core.rs`, mixed_run's encoding: tagged words, a `vals` table, `Rc` values, im_rc vectors) and called three ways from the same loops: from Rust directly; as wasmtime host imports (today); as exports of the runtime compiled to Wasm (`crates/fumola_rt_probe`, wasm32-unknown-unknown). Nanoseconds per element, median of 7 interleaved rounds, one job (`link-probe.yml`):
+
+| n = 10,000 | Rust, direct | host import (today) | linked, Wasm to Wasm | host ÷ linked |
+|---|---|---|---|---|
+| read: index + proj | 23.0 | 27.1 | 30.9 | 0.88 |
+| push: index + apush | 22.9 | 29.9 | 34.3 | 0.87 |
+| size | 1.4 | 5.2 | 3.1 | 1.67 |
+
+(n = 1,000: the same shape, 0.87, 0.89 and 1.68.) Every variant computes the same results.
+
+So a wasmtime host call costs only 2 to 4 ns over calling the body from Rust. The time is in the bodies: reference counts, the slot table, the persistent vector, which run 1.3 to 1.8× slower as Wasm. Linking with compiled code reading nothing directly is 11 to 13% slower than today for the operations that matter; it wins only where the body is trivial (size).
+
+What would gain is removing the bodies' work, not the call: compiled code reading fixed layouts itself (a tuple's fields, an array's elements and length) with no reference-count traffic or slot per result, which needs the runtime's values in memory compiled code can read, i.e. the refinement after linking, or Wasm-side representations for the hot values.
