@@ -13,7 +13,7 @@ on:
 jobs:
   data:
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    timeout-minutes: 340
     steps:
       - uses: actions/checkout@v4
       - name: Install latest nightly
@@ -21,6 +21,7 @@ jobs:
         with:
           toolchain: nightly
           override: true
+      - run: rustup target add wasm32-wasip1
       - uses: actions/cache@v4
         with:
           path: |
@@ -29,15 +30,25 @@ jobs:
             target
           key: jit-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: jit-${{ runner.os }}-
+      - name: wasmtime CLI 25.0.3
+        run: |
+          curl -sSL https://github.com/bytecodealliance/wasmtime/releases/download/v25.0.3/wasmtime-v25.0.3-x86_64-linux.tar.xz | tar xJ
+          echo "$PWD/wasmtime-v25.0.3-x86_64-linux" >> "$GITHUB_PATH"
       - name: Build
-        run: cargo build --release -p fumola_jit --features run --bin fumola-mixed
+        run: |
+          cargo build --release -p fumola_jit --features run --bin fumola-mixed
+          cargo build --release -p rust_sort_probe
+          cargo build --release -p rust_sort_probe --target wasm32-wasip1
+          RUSTFLAGS="-C link-arg=-zstack-size=536870912" cargo build --release -p fumola --no-default-features --bin fumola-eval --target wasm32-wasip1
+          cp target/wasm32-wasip1/release/rust-sort-probe.wasm target/release/rust-sort-probe.wasm
       - name: The dataset
         env:
           RUST_MIN_STACK: "1073741824"
         run: |
           set -o pipefail
           lscpu | grep -E 'Model name|^CPU\(s\)' || true
-          ROUNDS=3 COUNT=30 timeout 17000 python3 tools/report87-data.py target/release/fumola-mixed 500:0-10 1000:0-12 10000:2-16 2>&1 | tee report87-data.jsonl
+          ulimit -s unlimited
+          RUST_WASM=target/wasm32-wasip1/release/fumola-eval.wasm RUST_PROBE=target/release/rust-sort-probe ROUNDS=3 COUNT=30 timeout 17000 python3 tools/report87-data.py target/release/fumola-mixed 500:0-10 1000:0-12 10000:2-16 20000:4-18@compiled 30000:4-18@compiled 40000:4-18@compiled 50000:4-18@compiled 100000:6,8,10,12,14,16,18@compiled 200000:8,10,12,14,16,18@compiled 2>&1 | tee report87-data.jsonl
       - uses: actions/upload-artifact@v4
         if: always()
         with:
