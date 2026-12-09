@@ -256,3 +256,12 @@ Fumola's runtime compiled to Wasm (`crates/fumola_mono`, wasm32-wasip1, its 28 o
 | 500, K = 9, first run | 19.0 | 6.8 | 6.2 | 39.0 |
 
 Repairs are 0.78-0.88x today's speed after wasm-opt: the runtime's work, now Wasm, is ~1.5x slower, and repairs are mostly that work. The plain sort, mostly crossings, gains (1.13x at 10,000). Small first runs gain from compiling ahead of time. Next rung: fixed layouts, so the calls the monolith now makes directly become loads.
+
+### The monolith at every size, with the output tree (run 48364577247, 775413e)
+
+The output is now a level tree over the sorted chunk stream (`levelTree.chunkStreamTree`, Matthew's design): a repair ends when its root is forced again, so demand is incremental too. With it, at K = 10 a repair grows 2.3x from 20,000 to 100,000 elements (58 -> 136 ms today, 45 -> 106 ms in the optimized monolith) while the plain sort grows 5.3x. The monolith after wasm-opt: slower than today at 500 and 1,000 elements (0.78-0.81x), faster from 10,000 up at the soonest-payoff levels (1.05-1.18x) and from 30,000 up at the fastest-repair levels (1.17-1.29x); the plain sort faster everywhere (1.2-2.6x).
+
+### Rung 3, planned: direct handles, then fixed layouts
+
+1. **Direct handles (in the monolith; the native path unchanged).** Today a non-small value crosses as a slot index (word = slot << 1) into `MHost.vals`, and every result of `index`, `proj`, `unopt`, `field` takes a new slot (an Rc clone, a Vec push, a drop at the run's end). Instead, results borrowed from a container that outlives the compiled run cross as a tagged pointer to the runtime's own value: words become slot << 2 for slots, (ptr << 2) | 2 for borrowed pointers (true stays 2, false a fixed slot word), and `dec` of a pointer word clones the Rc (`Shared::from_ptr`, to add to fumola_syntax shared.rs). A borrowed element stays alive because its container does (containers are never mutated except by an owned in-place push, which keeps existing elements). Expected: the slot push and the reference-count traffic gone from every read; the persistent vector's lookup stays.
+2. **Fixed layouts.** Arrays (chunks are small) as a flat, reference-counted buffer {rc, len, cap, elements} with copy on write, tuples as {rc, len, fields}, so the monolith's compiled code reads them with loads (the probe: 2 ns for an element and its field, against 32). This changes the runtime's Value::Array representation (today an im_rc Vector), so it needs Matthew's go-ahead after step 1 is measured.
