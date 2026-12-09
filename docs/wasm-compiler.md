@@ -114,3 +114,31 @@ same with Wasm:
 and re-evaluations (reuse unchanged), then report 87's figures redrawn with a compiled series.
 
 **Budget.** Estimate 4 to 8 hours; the first milestones took about 1.5 hours against 9.5 budgeted.
+
+### Where a compiled repair's time goes (run 48193498501, af5e428)
+
+`FUMOLA_JIT_PROF=1` makes `fumola-mixed` count self time at each boundary: Wasm, each host import, and each kind of hand-over to the machine. The counts are cut at every `prim "clockMicros"` (`vm_jit::set_clock_hook`), so `tools/jit-prof.py` splits each repair on its own. `tools/jit-perf.sh` runs perf on a 100-removal run and groups the samples by crate (`tools/perf-buckets.py`).
+
+Median repair at 10,000 elements, K = 6, profiled: 52.9 ms (40.7 ms unprofiled).
+
+| Where | ms | share |
+|---|---|---|
+| Host imports | 22.4 | 53% |
+| Compiled Wasm | 8.0 | 19% |
+| Primitives through the machine | 7.4 | 17% |
+| Forms handed back | 4.8 | 11% |
+
+The counting adds about 12 ms, most of it charged to the imports, so the imports' true share is between a quarter and a half.
+
+With one chunk (K = 16), primitives take 28%: the native sort of the whole chunk.
+
+Perf (no counting) gives:
+
+- Wasmtime's host-call wrappers, with the import code inlined into them: about 23%.
+- `fumola_semantics::adapton`: about 10% at K = 6, under 1% at K = 16.
+- The interpreter: 6–7%.
+- Values (Rc drops and clones), im_rc vectors and allocation: about 20%.
+- Unresolved addresses: about 35%, most likely the compiled Wasm, since the perf map did not resolve them.
+- A HAMT iteration over (MetaTime, Node): about 4%, plus bitmap iteration at about 7%, at K = 6. Something walks the whole node table; worth finding.
+
+The lesson: the cost is the value representation at the boundary, not the graph. Every small Nat that leaves Wasm is boxed as `Rc<Value::Nat(BigUint)>`, every array is an `im_rc::Vector` grown one push at a time, and every import goes through wasmtime's catch_unwind wrapper. Next: keep numbers and arrays in Wasm's representation across a compiled region (as hazel-jit's lists cross as segments), and find that full-table walk.
