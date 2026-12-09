@@ -61,14 +61,14 @@ pub(crate) fn rel(op: i32, a: &Value, b: &Value) -> anyhow::Result<bool> {
     })
 }
 
-pub(crate) fn array(v: &Value) -> anyhow::Result<Vector<Value_>> {
+pub(crate) fn array(v: &Value) -> anyhow::Result<fumola_semantics::arr::Arr> {
     match v {
         Value::Array(_, vs) => Ok(vs.clone()),
         _ => err("an array operation on something but an array"),
     }
 }
 
-pub(crate) fn arr(vs: Vector<Value_>) -> Value_ {
+pub(crate) fn arr(vs: fumola_semantics::arr::Arr) -> Value_ {
     Value::Array(Mut::Const, vs).share()
 }
 

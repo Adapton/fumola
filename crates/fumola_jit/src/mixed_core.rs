@@ -328,7 +328,7 @@ pub fn op_tuple<C: Cx>(c: &mut C) -> i64 {
 pub fn op_array<C: Cx>(c: &mut C) -> i64 {
         let _g = prof::Guard::new(prof::IMPORT_BASE + 3); // array
         let h = c.h();
-        h.vals.push(arr(Vector::new()));
+        h.vals.push(arr(fumola_semantics::arr::Arr::new()));
         ((h.vals.len() - 1) << 2) as i64
 }
 
@@ -342,7 +342,11 @@ pub fn op_push<C: Cx>(c: &mut C, b: i64, v: i64) -> anyhow::Result<i64> {
         let unit = h.vals[0].clone();
         let mut cur = std::mem::replace(&mut h.vals[i], unit);
         let done = match Shared::get_mut(&mut cur) {
-            Some(Value::Tuple(vs)) | Some(Value::Array(_, vs)) => {
+            Some(Value::Tuple(vs)) => {
+                vs.push_back(x.clone());
+                true
+            }
+            Some(Value::Array(_, vs)) => {
                 vs.push_back(x.clone());
                 true
             }

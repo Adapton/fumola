@@ -240,7 +240,7 @@ pub fn exp_step<A: Active>(active: &mut A, exp: Exp_) -> Result<Step, Interrupti
             let mut es: Vector<_> = es.vec.fast_clone();
             match es.pop_front() {
                 None => {
-                    *active.cont() = cont_value(Value::Array(mut_.clone(), Vector::new()));
+                    *active.cont() = cont_value(Value::Array(mut_.clone(), crate::arr::Arr::new()));
                     Ok(Step {})
                 }
                 Some(e1) => exp_conts(

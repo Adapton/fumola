@@ -51,7 +51,7 @@ impl Rt {
     /// n pairs (i, i * 7919 mod n), as the bench's elements are pairs of numbers
     pub fn input(&mut self, n: i64) -> i64 {
         let n = n as u64;
-        let mut vs = Vector::new();
+        let mut vs = fumola_semantics::arr::Arr::new();
         for i in 0..n {
             let t = Value::Tuple(Vector::from(vec![Value::Nat(BigUint::from(i)).share(), Value::Nat(BigUint::from((i * 7919) % n.max(1))).share()]));
             vs.push_back(t.share());
@@ -59,7 +59,7 @@ impl Rt {
         self.enc(Value::Array(Mut::Const, vs).share())
     }
     pub fn array(&mut self) -> i64 {
-        self.enc(Value::Array(Mut::Const, Vector::new()).share())
+        self.enc(Value::Array(Mut::Const, fumola_semantics::arr::Arr::new()).share())
     }
     pub fn index(&mut self, a: i64, i: i64) -> i64 {
         let k = (i >> 1) as usize;

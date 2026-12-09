@@ -316,10 +316,10 @@ fn nonempty_stack_cont<A: Active>(active: &mut A, v: Value_) -> Result<Step, Int
             match rest.pop_front() {
                 None => {
                     if let Mut::Const = mut_ {
-                        *active.cont() = cont_value(Value::Array(mut_, done));
+                        *active.cont() = cont_value(Value::Array(mut_, done.into_iter().collect()));
                         Ok(Step {})
                     } else {
-                        let arr = Value::Array(mut_, done);
+                        let arr = Value::Array(mut_, done.into_iter().collect());
                         let ptr = active.alloc(arr.share());
                         *active.cont() = cont_value(Value::Pointer(ptr));
                         Ok(Step {})

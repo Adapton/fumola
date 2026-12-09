@@ -292,7 +292,7 @@ impl serde::ser::SerializeSeq for SerializeVec {
 
     fn end(self) -> Result<Value> {
         //Ok(Value::Array(Mut::Var, self.vec)) // Mutable by default
-        Ok(Value::Array(Mut::Const, self.vec)) // Immutable by default
+        Ok(Value::Array(Mut::Const, self.vec.into_iter().collect())) // Immutable by default
     }
 }
 

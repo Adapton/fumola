@@ -80,7 +80,7 @@ pub fn main(m: &super::Module) -> Result<Value_, String> {
     }).map(|_| ()))?;
     w(linker.func_wrap("fumola", "array", |mut c: Caller<'_, Host>| -> i64 {
         let h = c.data_mut();
-        h.vals.push(arr(Vector::new()));
+        h.vals.push(arr(fumola_semantics::arr::Arr::new()));
         ((h.vals.len() - 1) << 1) as i64
     }).map(|_| ()))?;
     w(linker.func_wrap("fumola", "push", |mut c: Caller<'_, Host>, b: i64, v: i64| -> wasmtime::Result<i64> {

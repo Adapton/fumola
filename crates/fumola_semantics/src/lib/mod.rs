@@ -10,6 +10,7 @@ pub mod package;
 #[doc(hidden)]
 pub mod proc_macro;
 mod serde_utils;
+pub mod arr;
 pub mod value;
 
 pub mod format;
