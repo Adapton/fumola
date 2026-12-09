@@ -503,7 +503,7 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<MHost>> {
         Ok(b)
     })?;
     l.func_wrap("fumola", "finish", |_c: Caller<'_, MHost>, b: i64| -> i64 {
-        let _g = prof::Guard::new(prof::IMPORT_BASE + 5); // finish b })?;
+        let _g = prof::Guard::new(prof::IMPORT_BASE + 5); /* finish */ b })?;
     l.func_wrap("fumola", "proj", |mut c: Caller<'_, MHost>, t: i64, k: i32| -> wasmtime::Result<i64> {
         let _g = prof::Guard::new(prof::IMPORT_BASE + 6); // proj
         let h = c.data_mut();
