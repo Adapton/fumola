@@ -156,3 +156,27 @@ The before and after numbers come from different runners, so each speedup is aga
 | 1,000 elements, K = 12 | | | 7.1× → 13.1× | |
 
 The compiled plain sort went from 10× to 16× over interpreted. Counts agree throughout. tests/own.rs checks the emitted code. The profile's shape is unchanged: imports about half, the graph about a tenth.
+
+### Unboxing 2: calls by `entry`, patterns inline (27d3062), and the steps timed in one job (d979f7e, run 48204331890)
+
+A per-import profile (each host import its own category) put `call` at 16% of a K = 6 repair and `match` at 7%.
+
+- **Calls by `entry`.** A compiled closure with plain-variable parameters exports `entry (param i64)`, which takes the call's argument as is. The frame's environment is the closure's own; its name is kept apart (`Frame.me`) and read by `env` on a miss, and by `scoped_env`. The argument gets a slot of its own, one more reference, so the callee never pushes in place onto the caller's array.
+- **Inline patterns.** `null`, `?p`, tuples, literals, variables and `_` are tested inline (`isnull`, `isopt`, `unopt`, `proj`).
+
+After the change, `call` is 8% and `match` about 0.
+
+Cross-runner comparisons misled. One runner's interpreter was 1.9× slower than another's while the compiled code was about the same, so the speedup over the interpreter is not a measure across runners. `FUMOLA_JIT_STEPS` (0, 1, 2) switches the changes in one build, and `tools/jit-steps.py` interleaves the variants in one job. Step 0 keeps the cheap import fixes and the tail positions.
+
+Repair medians in ms, from one runner:
+
+| Configuration | Interpreted | Step 0 | Step 1 | Step 2 |
+|---|---|---|---|---|
+| 1,000 elements, K = 4 | 37.1 | 10.8 | 10.3 | 8.1 |
+| 1,000 elements, K = 12 | 24.9 | 2.3 | 1.8 | 1.8 |
+| 10,000 elements, K = 6 | 188 | 39.0 | 35.2 | 27.6 |
+| 10,000 elements, K = 16 | 306 | 49.0 | 27.5 | 27.7 |
+
+The plain sort at 10,000 elements went from 102 ms at step 0 to 54.6 ms at step 2. Every variant's counts agree with the interpreter's.
+
+Next, with one chunk: `index` (22% of the read-out), `proj`, `apush` and `size`, all crossing as reference-counted values.
