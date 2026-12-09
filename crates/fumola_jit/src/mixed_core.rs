@@ -79,9 +79,13 @@ thread_local! {
 }
 
 impl MHost {
-    /// empty: the first three slots hold unit and the booleans, as the tagged words 0, 2 and 4 name them
+    /// empty: slot 0 holds unit and slot 1 false, as the words 0 and 4 name them; true is the word 2 (no slot)
+    ///
+    /// Words (^ticket(1005), direct handles): a small Nat is odd, (k << 1) | 1; unit 0, true 2, false 4; a value in a
+    /// slot is slot << 2; a value borrowed from a container that outlives the compiled run is (address << 2) | 2. The
+    /// compiled code sees only the fixed words (it tests 2 for true, odd for a number), so it does not change.
     pub fn new() -> MHost {
-        MHost { vals: vec![Value::Unit.share(), Value::Bool(true).share(), Value::Bool(false).share()], frames: vec![], mach: vec![], scratch: vec![], pending: None, jit: std::ptr::null(), defs: HashMap::new(), members: HashMap::new(), stats: Stats::default() }
+        MHost { vals: vec![Value::Unit.share(), Value::Bool(false).share()], frames: vec![], mach: vec![], scratch: vec![], pending: None, jit: std::ptr::null(), defs: HashMap::new(), members: HashMap::new(), stats: Stats::default() }
     }
     pub fn enc(&mut self, v: Value_) -> i64 {
         if let Value::Nat(n) = &*v {
@@ -98,15 +102,58 @@ impl MHost {
             _ => {}
         }
         self.vals.push(v);
-        ((self.vals.len() - 1) << 1) as i64
+        ((self.vals.len() - 1) << 2) as i64
+    }
+    /// a value's word without a slot of its own: a small value's fixed word, else its address, borrowed (step 4); the
+    /// caller guarantees something else keeps it alive for the run (its container)
+    pub fn borrow(&mut self, v: &Value_) -> i64 {
+        if crate::mixed::steps() < 4 {
+            return self.enc(v.clone());
+        }
+        match &**v {
+            Value::Nat(n) => {
+                if let Some(k) = n.to_u64() {
+                    if k < SMALL {
+                        return ((k << 1) | 1) as i64;
+                    }
+                }
+            }
+            Value::Unit => return 0,
+            Value::Bool(true) => return 2,
+            Value::Bool(false) => return 4,
+            _ => {}
+        }
+        (((Shared::as_ptr(v) as usize) << 2) | 2) as i64
+    }
+    /// whether a word is a borrowed address
+    pub fn is_ptr(w: i64) -> bool {
+        w & 3 == 2 && w != 2
+    }
+    /// the slot a word names (a word that is neither a number, a fixed word nor a borrowed address)
+    pub fn slot(w: i64) -> usize {
+        (w >> 2) as usize
+    }
+    /// the value a heap word names, without a reference of its own
+    pub fn val(&self, w: i64) -> &Value {
+        if Self::is_ptr(w) {
+            // safety: a borrowed word's value is kept alive by its container for the run (see `borrow`)
+            unsafe { &*(((w as usize) >> 2) as *const Value) }
+        } else {
+            &self.vals[Self::slot(w)]
+        }
     }
     pub fn dec(&self, w: i64) -> Value_ {
         if w & 1 == 1 {
             Value::Nat(BigUint::from((w >> 1) as u64)).share()
         } else if w == 0 {
             Value::Unit.share()
+        } else if w == 2 {
+            Value::Bool(true).share()
+        } else if Self::is_ptr(w) {
+            // safety: as `val`
+            unsafe { Shared::clone_from_ptr(((w as usize) >> 2) as *const Value) }
         } else {
-            self.vals[(w >> 1) as usize].clone()
+            self.vals[Self::slot(w)].clone()
         }
     }
     pub fn frame(&self) -> &Frame {
@@ -273,7 +320,7 @@ pub fn op_tuple<C: Cx>(c: &mut C) -> i64 {
         let _g = prof::Guard::new(prof::IMPORT_BASE + 2); // tuple
         let h = c.h();
         h.vals.push(Value::Tuple(Vector::new()).share());
-        ((h.vals.len() - 1) << 1) as i64
+        ((h.vals.len() - 1) << 2) as i64
 }
 
 
@@ -281,7 +328,7 @@ pub fn op_array<C: Cx>(c: &mut C) -> i64 {
         let _g = prof::Guard::new(prof::IMPORT_BASE + 3); // array
         let h = c.h();
         h.vals.push(arr(Vector::new()));
-        ((h.vals.len() - 1) << 1) as i64
+        ((h.vals.len() - 1) << 2) as i64
 }
 
 
@@ -289,7 +336,7 @@ pub fn op_push<C: Cx>(c: &mut C, b: i64, v: i64) -> anyhow::Result<i64> {
         let _g = prof::Guard::new(prof::IMPORT_BASE + 4); // push
         let h = c.h();
         let x = h.dec(v);
-        let i = (b >> 1) as usize;
+        let i = MHost::slot(b);
         // the builder's own slot: in place when no one else holds the value
         let unit = h.vals[0].clone();
         let mut cur = std::mem::replace(&mut h.vals[i], unit);
@@ -330,18 +377,18 @@ pub fn op_finish<C: Cx>(c: &mut C, b: i64) -> i64 {
 pub fn op_proj<C: Cx>(c: &mut C, t: i64, k: i32) -> anyhow::Result<i64> {
         let _g = prof::Guard::new(prof::IMPORT_BASE + 6); // proj
         let h = c.h();
-        let x = match &*h.dec(t) {
-            Value::Tuple(vs) => vs.get(k as usize).cloned().ok_or_else(|| anyhow::Error::msg("a projection past the tuple"))?,
+        let x: *const Value_ = match h.val(t) {
+            Value::Tuple(vs) => vs.get(k as usize).ok_or_else(|| anyhow::Error::msg("a projection past the tuple"))?,
             _ => return err("a projection of something but a tuple"),
         };
-        Ok(h.enc(x))
+        // safety: the element lives in its tuple, which outlives this call; `borrow` reads it before anything changes
+        Ok(h.borrow(unsafe { &*x }))
 }
 
 
 pub fn op_index<C: Cx>(c: &mut C, a: i64, i: i64) -> anyhow::Result<i64> {
         let _g = prof::Guard::new(prof::IMPORT_BASE + 7); // index
         let h = c.h();
-        let v = h.dec(a);
         let k = if i & 1 == 1 {
             (i >> 1) as usize
         } else {
@@ -350,11 +397,12 @@ pub fn op_index<C: Cx>(c: &mut C, a: i64, i: i64) -> anyhow::Result<i64> {
                 _ => return err("an index that is not a Nat"),
             }
         };
-        let x = match &*v {
-            Value::Array(_, vs) => vs.get(k).cloned().ok_or_else(|| anyhow::Error::msg("IndexOutOfBounds"))?,
+        let x: *const Value_ = match h.val(a) {
+            Value::Array(_, vs) => vs.get(k).ok_or_else(|| anyhow::Error::msg("IndexOutOfBounds"))?,
             _ => return err("an index into something but an array"),
         };
-        Ok(h.enc(x))
+        // safety: as op_proj's
+        Ok(h.borrow(unsafe { &*x }))
 }
 
 
@@ -496,7 +544,7 @@ pub fn op_bang<C: Cx>(c: &mut C, a: i64) -> anyhow::Result<i64> {
 
 pub fn op_isobj<C: Cx>(c: &mut C, a: i64) -> i32 {
         let _g = prof::Guard::new(prof::IMPORT_BASE + 19); // isobj
-        (a & 1 == 0 && a > 4 && matches!(&*c.h().dec(a), Value::Object(_))) as i32
+        (a & 1 == 0 && a > 4 && matches!(c.h().val(a), Value::Object(_))) as i32
 }
 
 
@@ -504,14 +552,15 @@ pub fn op_field<C: Cx>(c: &mut C, a: i64, k: i32) -> anyhow::Result<i64> {
         let _g = prof::Guard::new(prof::IMPORT_BASE + 20); // field
         let h = c.h();
         let id = h.frame().meta.ids[k as usize].clone();
-        let v = match &*h.dec(a) {
+        let x: *const Value_ = match h.val(a) {
             Value::Object(fs) => match fs.get(&id) {
-                Some(f) => f.val.fast_clone(),
+                Some(f) => &f.val,
                 None => return err("a record without that field"),
             },
             _ => return err("a field of something but a record"),
         };
-        Ok(h.enc(v))
+        // safety: as op_proj's
+        Ok(h.borrow(unsafe { &*x }))
 }
 
 
@@ -544,8 +593,8 @@ pub fn op_apush<C: Cx>(c: &mut C, a: i64, v: i64) -> anyhow::Result<i64> {
         let h = c.h();
         let x = h.dec(v);
         h.stats.apush += 1;
-        if a & 1 == 0 && a > 4 {
-            let i = (a >> 1) as usize;
+        if a & 3 == 0 && a > 4 {
+            let i = MHost::slot(a);
             let unit = h.vals[0].clone();
             let mut cur = std::mem::replace(&mut h.vals[i], unit);
             let done = match Shared::get_mut(&mut cur) {
@@ -569,25 +618,26 @@ pub fn op_apush<C: Cx>(c: &mut C, a: i64, v: i64) -> anyhow::Result<i64> {
 pub fn op_isnull<C: Cx>(c: &mut C, a: i64) -> i32 {
         let _g = prof::Guard::new(prof::IMPORT_BASE + 25); // isnull
         let h = c.h();
-        (a & 1 == 0 && a > 4 && matches!(&*h.vals[(a >> 1) as usize], Value::Null)) as i32
+        (a & 1 == 0 && a > 4 && matches!(h.val(a), Value::Null)) as i32
 }
 
 
 pub fn op_isopt<C: Cx>(c: &mut C, a: i64) -> i32 {
         let _g = prof::Guard::new(prof::IMPORT_BASE + 26); // isopt
         let h = c.h();
-        (a & 1 == 0 && a > 4 && matches!(&*h.vals[(a >> 1) as usize], Value::Option(_))) as i32
+        (a & 1 == 0 && a > 4 && matches!(h.val(a), Value::Option(_))) as i32
 }
 
 
 pub fn op_unopt<C: Cx>(c: &mut C, a: i64) -> anyhow::Result<i64> {
         let _g = prof::Guard::new(prof::IMPORT_BASE + 27); // unopt
         let h = c.h();
-        let v = match &*h.dec(a) {
-            Value::Option(v) => v.fast_clone(),
+        let x: *const Value_ = match h.val(a) {
+            Value::Option(v) => v,
             _ => return err("`?p` against something but an option"),
         };
-        Ok(h.enc(v))
+        // safety: as op_proj's
+        Ok(h.borrow(unsafe { &*x }))
 }
 
 

@@ -10,11 +10,13 @@ NATIVE, OUT = sys.argv[1], sys.argv[2]
 MODS = sorted(os.path.join(dp, f)[len(ROOT) + 1:] for dp, _, fs in os.walk(os.path.join(ROOT, "fumola")) for f in fs if f.endswith(".fumola"))
 COUNT = int(os.environ.get("COUNT", "30")); ROUNDS = int(os.environ.get("ROUNDS", "3"))
 WSTACK = os.environ.get("WASM_STACK", str(512 << 20))
-def wasm(mod, jit):
-    return ["wasmtime", "run", "--dir=.", "-W", "tail-call=y", "-W", f"max-wasm-stack={WSTACK}", "--env", f"FUMOLA_JIT={jit}",
+def wasm(mod, jit, steps=4):
+    return ["wasmtime", "run", "--dir=.", "-W", "tail-call=y", "-W", f"max-wasm-stack={WSTACK}", "--env", f"FUMOLA_JIT={jit}", "--env", f"FUMOLA_JIT_STEPS={steps}",
             "--env", f"FUMOLA_MONO_MANIFEST={OUT}/manifest.txt", os.path.join(OUT, mod)]
-VARIANTS = {"native_mixed": ([NATIVE], {"FUMOLA_JIT": "1"}), "wasm_interp": (wasm("mono.wasm", 0), {}),
-            "mono": (wasm("mono.wasm", 1), {}), "mono_O3": (wasm("mono-O3.wasm", 1), {})}
+# (rung 3, step 4: direct handles; FUMOLA_JIT_STEPS=3 is the step before, in the same builds, for a paired comparison)
+VARIANTS = {"native_mixed": ([NATIVE], {"FUMOLA_JIT": "1", "FUMOLA_JIT_STEPS": "4"}), "native_s3": ([NATIVE], {"FUMOLA_JIT": "1", "FUMOLA_JIT_STEPS": "3"}),
+            "wasm_interp": (wasm("mono.wasm", 0), {}),
+            "mono": (wasm("mono.wasm", 1), {}), "mono_O3": (wasm("mono-O3.wasm", 1, 4), {}), "mono_O3_s3": (wasm("mono-O3.wasm", 1, 3), {})}
 def run(cmd, env, prog):
     r = subprocess.run([*cmd, "--log-warn", "eval", prog, "-i", *MODS], cwd=ROOT, capture_output=True, text=True, env=dict(os.environ, **env), timeout=3600)
     line = (re.findall(r'"chunks .*"', r.stdout) or [""])[-1]
