@@ -41,6 +41,13 @@ jobs:
           set -o pipefail
           cargo build --release -p fumola_jit --features run --bin fumola-mixed
           COUNT=30 timeout 5000 python3 tools/jit-bench.py target/release/fumola-mixed 1000:4,12 10000:6,16 2>&1 | tee jit-bench.txt
+      - name: The boundary changes against each other, one job, one runner (FUMOLA_JIT_STEPS 0, 1, 2)
+        env:
+          RUST_MIN_STACK: "1073741824"
+        run: |
+          set -o pipefail
+          cargo build --release -p fumola_jit --features run --bin fumola-mixed
+          ROUNDS=3 COUNT=30 timeout 4000 python3 tools/jit-steps.py target/release/fumola-mixed 1000:4,12 10000:6,16 2>&1 | tee jit-steps.txt
       - name: Where a compiled repair's time goes (self time by boundary, cut at the program's clock reads)
         env:
           RUST_MIN_STACK: "1073741824"
@@ -64,4 +71,5 @@ jobs:
             jit.log
             jit-bench.txt
             jit-prof.txt
+            jit-steps.txt
             jit-perf.txt

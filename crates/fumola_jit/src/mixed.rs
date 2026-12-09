@@ -108,6 +108,13 @@ const IMPORTS: &str = r#"  (import "fumola" "bin" (func $h_bin (param i32 i64 i6
   (import "fumola" "unopt" (func $h_unopt (param i64) (result i64)))
 "#;
 
+/// Which of the boundary changes are on (FUMOLA_JIT_STEPS, default all): 0 none, 1 in-place pushes, 2 also calls
+/// by `entry` and inline patterns. For timing the steps against each other in one job, on one runner.
+pub fn steps() -> u32 {
+    static S: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *S.get_or_init(|| std::env::var("FUMOLA_JIT_STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(2))
+}
+
 /// How often a name appears in an expression's printed form (as a quoted string: every Id prints its name so).
 fn occ<T: std::fmt::Debug>(e: &T, p: &str) -> usize {
     format!("{:?}", e).matches(&format!("{:?}", p)).count()
@@ -267,8 +274,8 @@ pub fn compile_body(body: &Exp_, func: Option<&Function>) -> Result<Body, String
         _ => None,
     };
     let owned = match &me {
-        Some((m, _)) => owned_params(body, &params, m),
-        None => vec![],
+        Some((m, _)) if steps() >= 1 => owned_params(body, &params, m),
+        _ => vec![],
     };
     let fresh = |owned: Vec<String>| {
         let mut cx = Cx { meta: Meta::default(), locals: params.len(), scope: vec![], me: me.clone(), tail: false, self_tail: false, owned };
@@ -305,7 +312,7 @@ pub fn compile_body(body: &Exp_, func: Option<&Function>) -> Result<Body, String
     }
     wat.push_str("))\n");
     // a closure's call from compiled code: the argument as is, no environment built for the parameters
-    if plain.is_some() && func.is_some() {
+    if plain.is_some() && func.is_some() && steps() >= 2 {
         cx.meta.entry = true;
         wat.push_str("  (func (export \"entry\") (param $a i64) (result i64)\n    (return_call $body");
         match params.len() {
@@ -459,7 +466,7 @@ fn bind(cx: &mut Cx, p: &Pat_, v: usize) -> Result<(String, Option<String>), Uns
     }
     // patterns of null, options, tuples, literals and variables: tested inline (an i32, binding as it goes)
     let depth = cx.scope.len();
-    match inline_pat(cx, p, v) {
+    match if steps() >= 2 { inline_pat(cx, p, v) } else { None } {
         Some((test, true)) => return Ok((String::new(), Some(test))),
         Some((test, false)) => return Ok((format!("(drop {}) ", test), None)),
         None => cx.scope.truncate(depth),
