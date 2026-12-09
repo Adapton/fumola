@@ -230,3 +230,15 @@ The other half of the go/no-go: what a crossing costs when the runtime is Wasm a
 So a wasmtime host call costs only 2 to 4 ns over calling the body from Rust. The time is in the bodies: reference counts, the slot table, the persistent vector, which run 1.3 to 1.8× slower as Wasm. Linking with compiled code reading nothing directly is 11 to 13% slower than today for the operations that matter; it wins only where the body is trivial (size).
 
 What would gain is removing the bodies' work, not the call: compiled code reading fixed layouts itself (a tuple's fields, an array's elements and length) with no reference-count traffic or slot per result, which needs the runtime's values in memory compiled code can read, i.e. the refinement after linking, or Wasm-side representations for the hot values.
+
+### Direct reads of a fixed layout (run 48346254783)
+
+The third probe: arrays and tuples in a fixed layout in the runtime's memory (`probe_flat.rs`: array `[rc, len, cap, data]`, tuple `[rc, len, fields...]`, the same tagged words), read by compiled loops with plain loads: a bounds check, an element, its field; a push that adds one to the element's count and stores, calling the runtime only to grow; a size that is one load. Nanoseconds per element, n = 10,000, median of 7 interleaved rounds; every variant computes the same results:
+
+| loop | Rust, direct (today's bodies) | host import (today) | Wasm to Wasm | direct reads | Rust, same layout |
+|---|---|---|---|---|---|
+| read: index + proj | 21.6 | 31.9 | 44.8 | 2.12 | 0.55 |
+| push: index + apush | 27.1 | 37.4 | 49.8 | 6.24 | 2.35 |
+| size | 1.6 | 6.6 | 7.0 | 2.09 | 0.27 |
+
+Direct reads are 15x faster than today's host calls for an element and its field, 6x for a push, 3x for a size. (This run's Wasm-to-Wasm calls were 25-35% slower than host calls, against 11-13% in the first probe: runner variance; the conclusion is the same.) The probe leaves out what the real design must add: the runtime's own operations using the same layout (or converting at a compiled region's edges), and freeing.
