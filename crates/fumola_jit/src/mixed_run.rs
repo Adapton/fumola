@@ -144,7 +144,7 @@ impl Jit {
         let linker = linker(&engine).map_err(|e| format!("link: {:#}", e))?;
         let store = Store::new(
             &engine,
-            MHost { vals: vec![Value::Unit.share(), Value::Bool(true).share(), Value::Bool(false).share()], frames: vec![], mach: vec![], scratch: vec![], pending: None, jit: std::ptr::null(), defs: HashMap::new(), members: HashMap::new(), stats: Stats::default() },
+            MHost::new(),
         );
         let j = Rc::new(Jit { linker, engine, store: RefCell::new(Some(store)), cache: RefCell::new(HashMap::new()), refusals: RefCell::new(HashMap::new()) });
         let p: *const Jit = Rc::as_ptr(&j);

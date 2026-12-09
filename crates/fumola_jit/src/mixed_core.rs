@@ -79,6 +79,10 @@ thread_local! {
 }
 
 impl MHost {
+    /// empty: the first three slots hold unit and the booleans, as the tagged words 0, 2 and 4 name them
+    pub fn new() -> MHost {
+        MHost { vals: vec![Value::Unit.share(), Value::Bool(true).share(), Value::Bool(false).share()], frames: vec![], mach: vec![], scratch: vec![], pending: None, jit: std::ptr::null(), defs: HashMap::new(), members: HashMap::new(), stats: Stats::default() }
+    }
     pub fn enc(&mut self, v: Value_) -> i64 {
         if let Value::Nat(n) = &*v {
             if let Some(k) = n.to_u64() {

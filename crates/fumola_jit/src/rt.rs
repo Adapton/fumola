@@ -10,7 +10,7 @@ use num_traits::{ToPrimitive, Zero};
 pub type Result<T> = anyhow::Result<T>;
 pub(crate) const SMALL: u64 = 1 << 62;
 
-pub(crate) fn err<T>(m: &str) -> anyhow::Result<T> {
+pub fn err<T>(m: &str) -> anyhow::Result<T> {
     Err(anyhow::Error::msg(m.to_string()))
 }
 

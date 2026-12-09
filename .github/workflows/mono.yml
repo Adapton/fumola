@@ -1,0 +1,72 @@
+name: The monolithic Wasm (runtime and compiled bodies in one module)
+
+# ^ticket(1005): Fumola's runtime as Wasm, linked ahead of time with every body its compiler makes on report 87's
+# bench, so compiled code and the runtime call each other directly (tools/mono-link.py, Binaryen's wasm-merge), and
+# the same after wasm-opt -O3 (inlining across the old boundary); timed in one job against today's compiler (native
+# runtime, bodies behind host imports) and the runtime as Wasm interpreting (tools/mono-bench.py).
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "exp/1004-*" ]
+    paths:
+      - "crates/fumola_mono/**"
+      - "crates/fumola_jit/src/mixed_core.rs"
+      - "crates/fumola_jit/src/rt.rs"
+      - "tools/mono-*"
+      - ".github/workflows/mono.yml"
+
+jobs:
+  mono:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install latest nightly
+        uses: actions-rs/toolchain@v1
+        with:
+          toolchain: nightly
+          override: true
+      - run: rustup target add wasm32-wasip1
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: mono-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            mono-${{ runner.os }}-
+            jit-${{ runner.os }}-
+      - name: wasmtime CLI 25.0.3 and Binaryen 119
+        run: |
+          curl -sSL https://github.com/bytecodealliance/wasmtime/releases/download/v25.0.3/wasmtime-v25.0.3-x86_64-linux.tar.xz | tar xJ
+          echo "$PWD/wasmtime-v25.0.3-x86_64-linux" >> "$GITHUB_PATH"
+          curl -sSL https://github.com/WebAssembly/binaryen/releases/download/version_119/binaryen-version_119-x86_64-linux.tar.gz | tar xz
+          echo "$PWD/binaryen-version_119/bin" >> "$GITHUB_PATH"
+      - name: Build today's compiler (native) and the runtime as Wasm (its operations exported)
+        run: |
+          cargo build --release -p fumola_jit --features run --bin fumola-mixed
+          RUSTFLAGS="-Zexport-executable-symbols -C link-arg=-zstack-size=536870912" cargo build --release -p fumola_mono --target wasm32-wasip1
+          ls -la target/wasm32-wasip1/release/fumola-mono.wasm
+      - name: Record the bodies, and link the monolith
+        env:
+          RUST_MIN_STACK: "1073741824"
+        run: |
+          set -e
+          tools/mono-record.sh target/release/fumola-mixed mono-dump 500:9 1000:10 10000:6,14
+          python3 tools/mono-link.py target/wasm32-wasip1/release/fumola-mono.wasm mono-dump mono-out
+      - name: Today's compiler, the runtime as Wasm, the monolith, the monolith after wasm-opt; one runner
+        env:
+          RUST_MIN_STACK: "1073741824"
+        run: |
+          set -o pipefail
+          ulimit -s unlimited
+          ROUNDS=3 COUNT=30 timeout 6000 python3 tools/mono-bench.py target/release/fumola-mixed mono-out 500:9 1000:10 10000:6,14 2>&1 | tee mono.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mono
+          path: |
+            mono.txt
+            mono-out/manifest.txt
+            mono-out/dispatcher.wat

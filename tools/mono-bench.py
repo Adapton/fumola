@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+# ^ticket(1005): report 87's bench four ways, in ONE job, rounds interleaved: today's compiler (native runtime,
+# compiled bodies as separate Wasm modules behind host imports), the runtime as Wasm interpreting (the same monolith,
+# FUMOLA_JIT=0), the monolith (runtime and bodies in one Wasm module, no optimizer), and the monolith after
+# wasm-opt -O3 (inlining across the old boundary). Counts must agree with today's compiler.
+#   ROUNDS=3 python3 tools/mono-bench.py target/release/fumola-mixed mono-out 500:9 1000:10 10000:6,14
+import os, random, re, statistics, subprocess, sys
+HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.join(HERE, "..")
+NATIVE, OUT = sys.argv[1], sys.argv[2]
+MODS = sorted(os.path.join(dp, f)[len(ROOT) + 1:] for dp, _, fs in os.walk(os.path.join(ROOT, "fumola")) for f in fs if f.endswith(".fumola"))
+COUNT = int(os.environ.get("COUNT", "30")); ROUNDS = int(os.environ.get("ROUNDS", "3"))
+WSTACK = os.environ.get("WASM_STACK", str(512 << 20))
+def wasm(mod, jit):
+    return ["wasmtime", "run", "--dir=.", "-W", "tail-call=y", "-W", f"max-wasm-stack={WSTACK}", "--env", f"FUMOLA_JIT={jit}",
+            "--env", f"FUMOLA_MONO_MANIFEST={OUT}/manifest.txt", os.path.join(OUT, mod)]
+VARIANTS = {"native_mixed": ([NATIVE], {"FUMOLA_JIT": "1"}), "wasm_interp": (wasm("mono.wasm", 0), {}),
+            "mono": (wasm("mono.wasm", 1), {}), "mono_O3": (wasm("mono-O3.wasm", 1), {})}
+def run(cmd, env, prog):
+    r = subprocess.run([*cmd, "--log-warn", "eval", prog, "-i", *MODS], cwd=ROOT, capture_output=True, text=True, env=dict(os.environ, **env), timeout=3600)
+    line = (re.findall(r'"chunks .*"', r.stdout) or [""])[-1]
+    reps = [tuple(int(x) for x in t.split(", ")) for t in re.findall(r"\((\d+(?:, \d+){5})\)", line)]
+    head = {k: int(v) for k, v in re.findall(r"(plain|native|build) (\d+)", line)}
+    mono = (re.findall(r"MONO .*", r.stderr) or [""])[-1]
+    if not reps:
+        sys.stderr.write(f"{cmd[0]} {cmd[-1]}: exit {r.returncode}\n{r.stderr[-1500:]}\n{r.stdout[-400:]}\n")
+    return reps, head, "WRONG" in line, mono
+for spec in sys.argv[3:]:
+    size, ks = spec.split(":")
+    size = int(size)
+    for k in map(int, ks.split(",")):
+        which = "at:" + ",".join(map(str, sorted(random.Random(7).sample(range(1, size), COUNT))))
+        prog = subprocess.run([sys.executable, os.path.join(HERE, "chunk-time-sweep.py"), "inductive", str(size), str(k), which],
+                              env=dict(os.environ, STICKY=str(k + 3)), capture_output=True, text=True, check=True).stdout
+        res = {v: {"r": [], "p": [], "b": [], "counts": None, "wrong": False, "mono": ""} for v in VARIANTS}
+        for _ in range(ROUNDS):
+            for name, (cmd, env) in VARIANTS.items():
+                reps, head, wrong, mono = run(cmd, env, prog)
+                x = res[name]
+                if not reps:
+                    continue
+                if x["counts"] is None: x["counts"] = [r[1:5] for r in reps]
+                x["r"].append(statistics.median(r[0] for r in reps) / 1e3)
+                x["p"].append(head.get("plain", 0) / 1e3); x["b"].append(head.get("build", 0) / 1e3)
+                x["wrong"] |= wrong; x["mono"] = mono or x["mono"]
+        base = res["native_mixed"]["counts"]
+        agree = base is not None and all(res[n]["counts"] == base for n in res if res[n]["counts"] is not None)
+        cells = " ".join(f"{n} repair={statistics.median(x['r']):.2f} plain={statistics.median(x['p']):.1f} build={statistics.median(x['b']):.1f}" for n, x in res.items() if x["r"])
+        print(f"n={size} K={k} rounds={ROUNDS} counts_agree={agree} wrong={any(x['wrong'] for x in res.values())} {cells} | {res['mono']['mono']}", flush=True)
