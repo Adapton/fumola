@@ -1,0 +1,54 @@
+name: The runtime as Wasm, against native (go/no-go)
+
+# ^ticket(1004), a shared representation: compiled code and the runtime in one Wasm memory, linked, so values never
+# convert at the boundary. First question: how much slower is the runtime itself (interpreter, Adapton graph, im_rc,
+# bigints) as Wasm? The same `fumola` CLI, native and wasm32-wasip1 (under the wasmtime CLI, the version fumola_jit
+# links), on report 87's bench, in one job on one runner, rounds interleaved.
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "exp/1004-*" ]
+    paths:
+      - "tools/runtime-wasm.py"
+      - ".github/workflows/runtime-wasm.yml"
+
+jobs:
+  runtime-wasm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install latest nightly
+        uses: actions-rs/toolchain@v1
+        with:
+          toolchain: nightly
+          override: true
+      - run: rustup target add wasm32-wasip1
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: rtwasm-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: rtwasm-${{ runner.os }}-
+      - name: wasmtime CLI 25.0.3
+        run: |
+          curl -sSL https://github.com/bytecodealliance/wasmtime/releases/download/v25.0.3/wasmtime-v25.0.3-x86_64-linux.tar.xz | tar xJ
+          echo "$PWD/wasmtime-v25.0.3-x86_64-linux" >> "$GITHUB_PATH"
+      - name: Build native and wasm32-wasip1
+        run: |
+          cargo build --release -p fumola --no-default-features --bin fumola
+          # the interpreter recurses deeply on long lists: a 512 MB shadow stack in linear memory
+          RUSTFLAGS="-C link-arg=-zstack-size=536870912" cargo build --release -p fumola --no-default-features --bin fumola --target wasm32-wasip1
+          ls -la target/release/fumola target/wasm32-wasip1/release/fumola.wasm
+      - name: Native against Wasm, one runner
+        run: |
+          set -o pipefail
+          ulimit -s unlimited
+          ROUNDS=3 COUNT=30 timeout 6000 python3 tools/runtime-wasm.py target/release/fumola target/wasm32-wasip1/release/fumola.wasm 1000:4,12 10000:6,16 2>&1 | tee runtime-wasm.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: runtime-wasm
+          path: runtime-wasm.txt

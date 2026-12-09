@@ -720,15 +720,16 @@ mod array {
     }
 }
 
-/// Microseconds since the first call (^ticket(1003)): a monotonic clock for benches; 0 on wasm, which has no `Instant`.
-#[cfg(not(target_arch = "wasm32"))]
+/// Microseconds since the first call (^ticket(1003)): a monotonic clock for benches; 0 in a browser's wasm, which has
+/// no `Instant`. WASI has one (^ticket(1004): the runtime itself timed as Wasm, under wasmtime).
+#[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
 fn clock_micros() -> u64 {
     use std::sync::OnceLock;
     use std::time::Instant;
     static START: OnceLock<Instant> = OnceLock::new();
     START.get_or_init(Instant::now).elapsed().as_micros() as u64
 }
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
 fn clock_micros() -> u64 {
     0
 }
