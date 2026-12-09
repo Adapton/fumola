@@ -5,6 +5,11 @@ name: Arrays in a fixed layout, against the persistent vector (one runner)
 # native compiler and the monolith for each, and times them in one job, rounds interleaved (tools/mono-bench.py):
 # today's compiler, the native interpreter (to 10,000) and the optimized monolith, old against new.
 on:
+  push:
+    branches: [ "exp/1004-*" ]
+    paths:
+      - "crates/fumola_semantics/src/lib/arr.rs"
+      - ".github/workflows/layout.yml"
   workflow_dispatch:
     inputs:
       old:
