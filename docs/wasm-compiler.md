@@ -242,3 +242,17 @@ The third probe: arrays and tuples in a fixed layout in the runtime's memory (`p
 | size | 1.6 | 6.6 | 7.0 | 2.09 | 0.27 |
 
 Direct reads are 15x faster than today's host calls for an element and its field, 6x for a push, 3x for a size. (This run's Wasm-to-Wasm calls were 25-35% slower than host calls, against 11-13% in the first probe: runner variance; the conclusion is the same.) The probe leaves out what the real design must add: the runtime's own operations using the same layout (or converting at a compiled region's edges), and freeing.
+
+### The monolithic Wasm MVP (run 48358258550, 7b48751)
+
+Fumola's runtime compiled to Wasm (`crates/fumola_mono`, wasm32-wasip1, its 28 operations exported from `mixed_core.rs`) with the compiler's front half installed: on a body's second run it generates the body's text and finds the precompiled function by `mixed::wat_hash`. `tools/mono-record.sh` records the bodies today's compiler makes; `tools/mono-link.py` renames their imports to the runtime's exports, adds a dispatcher (`jit_run`, a br_table), and links everything with Binaryen's `wasm-merge` into one module (6.2 MB), then `wasm-opt -O3` (5.2 MB). `tools/mono-bench.py` times it in one job against today's compiler; 51 bodies, every lookup found, every count agrees.
+
+| ms | today | monolith | + wasm-opt | runtime as Wasm, interpreting |
+|---|---|---|---|---|
+| 10,000, K = 6, repair | 32.7 | 40.2 | 37.3 | 372 |
+| 10,000, K = 14, repair | 24.9 | 31.2 | 28.5 | 518 |
+| 10,000, plain sort | 61.3 | 66.4 | 54.4 | 2,755 |
+| 500, K = 9, repair | 1.13 | 1.54 | 1.43 | 23.2 |
+| 500, K = 9, first run | 19.0 | 6.8 | 6.2 | 39.0 |
+
+Repairs are 0.78-0.88x today's speed after wasm-opt: the runtime's work, now Wasm, is ~1.5x slower, and repairs are mostly that work. The plain sort, mostly crossings, gains (1.13x at 10,000). Small first runs gain from compiling ahead of time. Next rung: fixed layouts, so the calls the monolith now makes directly become loads.
