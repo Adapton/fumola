@@ -66,6 +66,12 @@ struct Cx {
     scope: Vec<(Id, usize)>,
     /// the closure's own name, and its parameter count, for direct self-calls
     me: Option<(Id, usize)>,
+    /// whether the expression being compiled is in tail position (a switch's cases and a block's last are then too)
+    tail: bool,
+    /// set by `exp_tail` just before it compiles a self-call in tail position, taken by that call
+    self_tail: bool,
+    /// parameters whose array no one else can see while this body runs (`owned`), pushed onto in place
+    owned: Vec<String>,
 }
 
 const PRIMS: &[&str] = &["ArrayPushBack", "ArraySplitAt", "ArraySlice", "ArrayConcat"];
@@ -94,7 +100,110 @@ const IMPORTS: &str = r#"  (import "fumola" "bin" (func $h_bin (param i32 i64 i6
   (import "fumola" "field" (func $h_field (param i64 i32) (result i64)))
   (import "fumola" "dotm" (func $h_dotm (param i64 i32) (result i64)))
   (import "fumola" "primcall" (func $h_primcall (param i32 i64) (result i64)))
+  (import "fumola" "apush" (func $h_apush (param i64 i64) (result i64)))
 "#;
+
+/// How often a name appears in an expression's printed form (as a quoted string: every Id prints its name so).
+fn occ<T: std::fmt::Debug>(e: &T, p: &str) -> usize {
+    format!("{:?}", e).matches(&format!("{:?}", p)).count()
+}
+
+fn is_var(e: &Exp_, p: &str) -> bool {
+    matches!(strip(e), Exp::Var(id) if id.0.id().string.as_str() == p)
+}
+
+/// `prim "arrayPushBack" (p, e)`: its element expression, when its array is the variable `p`.
+fn push_onto(x: &Exp_, p: &str) -> Option<Exp_> {
+    if let Exp::Call(f, _, arg) = strip(x) {
+        if let Exp::Prim(Ok(prim)) = strip(f) {
+            if format!("{:?}", prim) == "ArrayPushBack" {
+                let xs = args(arg);
+                if xs.len() == 2 && is_var(&xs[0], p) {
+                    return Some(xs[1].clone());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Ownership (^ticket(1004), unboxing): the occurrences of variable `p` in `e` that only read it through an import,
+/// which takes the value (a reference count) and copies no raw handle into another Wasm local: `p.size()`, `p[i]`,
+/// `p.f`, an argument to a call that is not a self-call, a tuple's element, an operand; anything handed to the machine
+/// or captured by a closure; and `prim "arrayPushBack" (p, e)` as a self-call's argument. If every occurrence of `p` is
+/// one of these (`owned`), its handle has no alias in Wasm, and a push in a tail self-call can update the array in
+/// place whenever the runtime holds no other reference to it.
+fn reads(e: &Exp_, p: &str, me: &str) -> usize {
+    reads_at(e, p, me, false)
+}
+
+/// `reads`, where `tail` says the expression is the body's result: `p` itself there leaves for the runtime, which
+/// takes the value (a tail self-call's frame is gone by then, and a non-tail self-call turns ownership off)
+fn reads_at(e: &Exp_, p: &str, me: &str, tail: bool) -> usize {
+    let used = |x: &Exp_| if is_var(x, p) { 1 } else { reads(x, p, me) };
+    let rt = |x: &Exp_| reads_at(x, p, me, tail);
+    match &e.0 {
+        Exp::Paren(x) | Exp::Annot(_, x, _) => rt(x),
+        Exp::Var(_) => (tail && is_var(e, p)) as usize,
+        Exp::Object(_) | Exp::ObjectBlock(..) | Exp::Function(_) | Exp::Thunk(_) | Exp::Variant(..) => occ(&e.0, p),
+        Exp::Call(f, _, arg) => {
+            if is_var(f, me) {
+                args(arg).iter().map(|a| match push_onto(a, p) {
+                    Some(x) => 1 + reads(&x, p, me),
+                    None => reads(a, p, me),
+                }).sum()
+            } else {
+                let nf = match strip(f) {
+                    Exp::Dot(o, _) if is_var(o, p) => 1,
+                    _ => reads(f, p, me),
+                };
+                let na = match strip(arg) {
+                    Exp::Tuple(Delim { vec, .. }) => vec.iter().map(|x| used(x)).sum(),
+                    _ => used(arg),
+                };
+                nf + na
+            }
+        }
+        Exp::Tuple(Delim { vec, .. }) => vec.iter().map(|x| used(x)).sum(),
+        Exp::Index(a, i) => used(a) + used(i),
+        Exp::Dot(o, _) | Exp::Proj(o, _) | Exp::Opt(o) | Exp::Bang(o) | Exp::Not(o) | Exp::Un(_, o) => used(o),
+        Exp::Bin(a, _, b) | Exp::Rel(a, _, b) => used(a) + used(b),
+        Exp::And(a, b) | Exp::Or(a, b) => reads(a, p, me) + reads(b, p, me),
+        Exp::If(c, t, f) => used(c) + rt(t) + f.as_ref().map(|f| rt(f)).unwrap_or(0),
+        Exp::Block(decs) => {
+            let n = decs.vec.len();
+            decs.vec
+                .iter()
+                .enumerate()
+                .map(|(i, d)| match &d.0 {
+                    Dec::Exp(x) => reads_at(x, p, me, tail && i + 1 == n),
+                    Dec::Let(_, x) => reads(x, p, me),
+                    Dec::Func(_) => occ(&d.0, p),
+                    _ => 0,
+                })
+                .sum()
+        }
+        Exp::Switch(s, cases) => {
+            reads(s, p, me) + cases.cases().map(|cs| cs.vec.iter().map(|c| rt(&c.0.exp)).sum::<usize>()).unwrap_or(0)
+        }
+        Exp::Do(x) | Exp::DoOpt(x) | Exp::Ignore(x) => reads(x, p, me),
+        _ => 0,
+    }
+}
+
+/// The parameters of a closure's body that are owned (see `reads`), and pushed onto somewhere.
+fn owned_params(body: &Exp_, params: &[Id], me: &Id) -> Vec<String> {
+    let me = me.string.as_str();
+    let text = format!("{:?}", body.0);
+    params
+        .iter()
+        .map(|p| p.string.as_str().to_string())
+        .filter(|p| {
+            let all = text.matches(&format!("{:?}", p)).count();
+            all > 0 && text.contains("ArrayPushBack") && reads_at(body, p, me, true) == all
+        })
+        .collect()
+}
 
 /// Whether a body can leave by a non-local exit. (Conservative, by its printed form: a `return` inside a nested
 /// function refuses the outer body too, which then runs interpreted, as before.)
@@ -152,11 +261,26 @@ pub fn compile_body(body: &Exp_, func: Option<&Function>) -> Result<Body, String
         (Some(f), Some(ps)) => f.name.as_ref().map(|n| (n.0.id(), ps.len())),
         _ => None,
     };
-    let mut cx = Cx { meta: Meta::default(), locals: params.len(), scope: vec![], me };
-    for (i, p) in params.iter().enumerate() {
-        cx.scope.push((p.clone(), i));
+    let owned = match &me {
+        Some((m, _)) => owned_params(body, &params, m),
+        None => vec![],
+    };
+    let fresh = |owned: Vec<String>| {
+        let mut cx = Cx { meta: Meta::default(), locals: params.len(), scope: vec![], me: me.clone(), tail: false, self_tail: false, owned };
+        for (i, p) in params.iter().enumerate() {
+            cx.scope.push((p.clone(), i));
+        }
+        let code = exp_tail(&mut cx, body);
+        (cx, code)
+    };
+    let (mut cx, mut code) = fresh(owned.clone());
+    // a self-call not in tail position keeps its caller's frame, and with it a raw handle the callee might update:
+    // then no in-place pushes
+    if !owned.is_empty() && code.contains("(call $body ") {
+        let again = fresh(vec![]);
+        cx = again.0;
+        code = again.1;
     }
-    let code = exp_tail(&mut cx, body);
     let a = arith();
     assert!(a.contains("(i64.const 2) (i64.const 4)") && a.contains("(i64.const 2)))"), "the Bool encoding");
     let mut wat = format!("(module\n{}{}", IMPORTS, a);
@@ -227,14 +351,21 @@ fn deleg(cx: &mut Cx, e: &Exp_) -> String {
 
 /// Compile, or hand to the machine if a form inside is not covered.
 fn exp(cx: &mut Cx, e: &Exp_) -> String {
+    exp_at(cx, e, false)
+}
+
+fn exp_at(cx: &mut Cx, e: &Exp_, tail: bool) -> String {
     let depth = cx.scope.len();
-    match exp_(cx, e) {
+    let saved = std::mem::replace(&mut cx.tail, tail);
+    let r = match exp_(cx, e) {
         Ok(s) => s,
         Err(Unsupported) => {
             cx.scope.truncate(depth);
             deleg(cx, e)
         }
-    }
+    };
+    cx.tail = saved;
+    r
 }
 
 fn exp_tail(cx: &mut Cx, e: &Exp_) -> String {
@@ -245,8 +376,11 @@ fn exp_tail(cx: &mut Cx, e: &Exp_) -> String {
             let (t, f) = (exp_tail(cx, t), exp_tail(cx, f));
             format!("(if (result i64) (call $truthy {}) (then {}) (else {}))", c, t, f)
         }
+        Exp::Switch(..) | Exp::Block(..) => exp_at(cx, e, true),
         Exp::Call(f, _, _) if self_call(cx, f) => {
+            cx.self_tail = true;
             let s = exp(cx, e);
+            cx.self_tail = false;
             if s.starts_with("(call $body") {
                 s.replacen("(call $body", "(return_call $body", 1)
             } else {
@@ -433,7 +567,10 @@ fn exp_(cx: &mut Cx, e: &Exp_) -> Result<String, Unsupported> {
             };
             format!("(if (result i64) (call $truthy {}) (then {}) (else {}))", c, t, f)
         }
-        Exp::Block(decs) => block(cx, &decs.vec.iter().cloned().collect::<Vec<_>>(), false)?,
+        Exp::Block(decs) => {
+            let tail = cx.tail;
+            block(cx, &decs.vec.iter().cloned().collect::<Vec<_>>(), tail)?
+        }
         Exp::Tuple(Delim { vec, .. }) => {
             let xs: Vec<Exp_> = vec.iter().cloned().collect();
             if xs.is_empty() {
@@ -471,6 +608,7 @@ fn exp_(cx: &mut Cx, e: &Exp_) -> Result<String, Unsupported> {
             )
         }
         Exp::Switch(scrut, cases) => {
+            let tail = cx.tail;
             let v = exp(cx, scrut);
             let slot = cx.fresh();
             let mut out = format!("(local.set {} {}) ", slot, v);
@@ -479,7 +617,7 @@ fn exp_(cx: &mut Cx, e: &Exp_) -> Result<String, Unsupported> {
             for c in cases.cases().ok_or(Unsupported)?.vec.iter() {
                 let depth = cx.scope.len();
                 let (code, test) = bind(cx, &c.0.pat, slot)?;
-                let b = exp(cx, &c.0.exp);
+                let b = if tail { exp_tail(cx, &c.0.exp) } else { exp(cx, &c.0.exp) };
                 match test {
                     None => {
                         let _ = write!(body, "{} (br $sw {}) ", code, b);
@@ -522,12 +660,35 @@ fn exp_(cx: &mut Cx, e: &Exp_) -> Result<String, Unsupported> {
             }
             Exp::QuotedAst(_) | Exp::Call(..) => return Err(Unsupported),
             _ if self_call(cx, f) => {
+                let tail_call = std::mem::replace(&mut cx.self_tail, false);
                 let n = cx.me.as_ref().unwrap().1;
                 let xs = if n == 1 { vec![arg.clone()] } else { args(arg) };
                 if xs.len() != n {
                     return Err(Unsupported);
                 }
-                let vs: Vec<String> = xs.iter().map(|x| exp(cx, x)).collect();
+                let mut vs: Vec<String> = vec![];
+                for x in xs.iter() {
+                    // an owned array pushed onto in a tail self-call, and named nowhere else in the call: in place
+                    let own = if !tail_call {
+                        None
+                    } else {
+                        cx.owned.clone().into_iter().find_map(|p| {
+                            let e = push_onto(x, &p)?;
+                            if occ(&arg.0, &p) != 1 {
+                                return None;
+                            }
+                            let slot = cx.scope.iter().rev().find(|(y, _)| y.string.as_str() == p).map(|(_, i)| *i)?;
+                            Some((slot, e))
+                        })
+                    };
+                    match own {
+                        Some((slot, e)) => {
+                            let v = exp(cx, &e);
+                            vs.push(format!("(call $h_apush (local.get {}) {})", slot, v))
+                        }
+                        None => vs.push(exp(cx, x)),
+                    }
+                }
                 format!("(call $body {})", vs.join(" "))
             }
             _ => {

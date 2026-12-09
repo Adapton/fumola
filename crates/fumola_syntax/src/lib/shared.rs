@@ -45,6 +45,11 @@ impl<T: Clone> Shared<T> {
     pub fn as_ref<'a>(&'a self) -> &'a T {
         self.rc.deref()
     }
+    /// The value, mutably, when this is its only reference (for a compiler's in-place update of a value no one
+    /// else can see); `None` when it is shared.
+    pub fn get_mut(this: &mut Self) -> Option<&mut T> {
+        Rc::get_mut(&mut this.rc)
+    }
 }
 
 impl<T> Deref for Shared<T> {

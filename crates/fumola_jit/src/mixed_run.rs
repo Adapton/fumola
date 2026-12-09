@@ -12,7 +12,7 @@ use fumola_semantics::value::{Closed, ClosedFunction, Value, Value_};
 use fumola_semantics::vm_jit::{Compiled, Machine};
 use fumola_semantics::vm_types::{def::CtxId, Env, Interruption};
 use fumola_syntax::ast::{Exp, Exp_, Function};
-use fumola_syntax::shared::{FastClone, Share};
+use fumola_syntax::shared::{FastClone, Share, Shared};
 use im_rc::Vector;
 use num_bigint::BigUint;
 use num_traits::ToPrimitive;
@@ -59,6 +59,9 @@ pub struct Stats {
     pub primcalls: usize,
     /// calls of compiled closures made Wasm to Wasm, not through the machine
     pub direct: usize,
+    /// pushes onto an owned array, and how many of them were in place
+    pub apush: usize,
+    pub apush_in_place: usize,
 }
 
 thread_local! {
@@ -467,6 +470,20 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<MHost>> {
         let h = c.data_mut();
         let x = h.dec(v);
         let i = (b >> 1) as usize;
+        // the builder's own slot: in place when no one else holds the value
+        let unit = h.vals[0].clone();
+        let mut cur = std::mem::replace(&mut h.vals[i], unit);
+        let done = match Shared::get_mut(&mut cur) {
+            Some(Value::Tuple(vs)) | Some(Value::Array(_, vs)) => {
+                vs.push_back(x.clone());
+                true
+            }
+            _ => false,
+        };
+        h.vals[i] = cur;
+        if done {
+            return Ok(b);
+        }
         let next = match &*h.vals[i] {
             Value::Tuple(vs) => {
                 let mut vs = vs.clone();
@@ -497,10 +514,14 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<MHost>> {
     l.func_wrap("fumola", "index", |mut c: Caller<'_, MHost>, a: i64, i: i64| -> wasmtime::Result<i64> {
         let _g = prof::Guard::new(prof::IMPORT);
         let h = c.data_mut();
-        let (v, k) = (h.dec(a), h.dec(i));
-        let k = match &*k {
-            Value::Nat(n) => n.to_usize().unwrap_or(usize::MAX),
-            _ => return err("an index that is not a Nat"),
+        let v = h.dec(a);
+        let k = if i & 1 == 1 {
+            (i >> 1) as usize
+        } else {
+            match &*h.dec(i) {
+                Value::Nat(n) => n.to_usize().unwrap_or(usize::MAX),
+                _ => return err("an index that is not a Nat"),
+            }
         };
         let x = match &*v {
             Value::Array(_, vs) => vs.get(k).cloned().ok_or_else(|| wasmtime::Error::msg("IndexOutOfBounds"))?,
@@ -511,32 +532,41 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<MHost>> {
     l.func_wrap("fumola", "size", |mut c: Caller<'_, MHost>, a: i64| -> wasmtime::Result<i64> {
         let _g = prof::Guard::new(prof::IMPORT);
         let h = c.data_mut();
-        let n = array(&h.dec(a))?.len();
+        let n = match &*h.dec(a) {
+            Value::Array(_, vs) => vs.len(),
+            _ => array(&h.dec(a))?.len(),
+        };
+        if (n as u64) < SMALL {
+            return Ok((((n as u64) << 1) | 1) as i64);
+        }
         Ok(h.enc(Value::Nat(BigUint::from(n)).share()))
     })?;
     l.func_wrap("fumola", "prim", |mut c: Caller<'_, MHost>, id: i32, a: i64| -> wasmtime::Result<i64> {
         let _g = prof::Guard::new(prof::IMPORT);
         let h = c.data_mut();
-        let name = h.frame().meta.prims[id as usize].clone();
+        let meta = h.frame().meta.clone();
+        let name = &meta.prims[id as usize];
         let parts: Vec<Value_> = match &*h.dec(a) {
             Value::Tuple(vs) => vs.iter().cloned().collect(),
             _ => vec![h.dec(a)],
         };
-        let r = prim_parts(&name, &parts)?;
+        let r = prim_parts(name, &parts)?;
         Ok(h.enc(r))
     })?;
     l.func_wrap("fumola", "prim2", |mut c: Caller<'_, MHost>, id: i32, a: i64, b: i64| -> wasmtime::Result<i64> {
         let _g = prof::Guard::new(prof::IMPORT);
         let h = c.data_mut();
-        let name = h.frame().meta.prims[id as usize].clone();
-        let r = prim_parts(&name, &[h.dec(a), h.dec(b)])?;
+        let meta = h.frame().meta.clone();
+        let name = &meta.prims[id as usize];
+        let r = prim_parts(name, &[h.dec(a), h.dec(b)])?;
         Ok(h.enc(r))
     })?;
     l.func_wrap("fumola", "prim3", |mut c: Caller<'_, MHost>, id: i32, a: i64, b: i64, x: i64| -> wasmtime::Result<i64> {
         let _g = prof::Guard::new(prof::IMPORT);
         let h = c.data_mut();
-        let name = h.frame().meta.prims[id as usize].clone();
-        let r = prim_parts(&name, &[h.dec(a), h.dec(b), h.dec(x)])?;
+        let meta = h.frame().meta.clone();
+        let name = &meta.prims[id as usize];
+        let r = prim_parts(name, &[h.dec(a), h.dec(b), h.dec(x)])?;
         Ok(h.enc(r))
     })?;
     l.func_wrap("fumola", "env", |mut c: Caller<'_, MHost>, k: i32| -> wasmtime::Result<i64> {
@@ -682,6 +712,33 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<MHost>> {
             c.data_mut().members.insert(key, (obj, v.fast_clone()));
         }
         Ok(c.data_mut().enc(v))
+    })?;
+    // `prim "arrayPushBack" (a, v)` where the compiler found `a` owned (mixed.rs `reads`): no Wasm local but this
+    // one holds its handle, so when the runtime holds no other reference either, push in place, in the same slot
+    l.func_wrap("fumola", "apush", |mut c: Caller<'_, MHost>, a: i64, v: i64| -> wasmtime::Result<i64> {
+        let _g = prof::Guard::new(prof::IMPORT);
+        let h = c.data_mut();
+        let x = h.dec(v);
+        h.stats.apush += 1;
+        if a & 1 == 0 && a > 4 {
+            let i = (a >> 1) as usize;
+            let unit = h.vals[0].clone();
+            let mut cur = std::mem::replace(&mut h.vals[i], unit);
+            let done = match Shared::get_mut(&mut cur) {
+                Some(Value::Array(_, vs)) => {
+                    vs.push_back(x.clone());
+                    true
+                }
+                _ => false,
+            };
+            h.vals[i] = cur;
+            if done {
+                h.stats.apush_in_place += 1;
+                return Ok(a);
+            }
+        }
+        let r = prim_parts("ArrayPushBack", &[h.dec(a), x])?;
+        Ok(h.enc(r))
     })?;
     l.func_wrap("fumola", "primcall", |mut c: Caller<'_, MHost>, k: i32, a: i64| -> wasmtime::Result<i64> {
         let _g = prof::Guard::new(prof::IMPORT);
