@@ -142,3 +142,17 @@ Perf (no counting) gives:
 - A HAMT iteration over (MetaTime, Node): about 4%, plus bitmap iteration at about 7%, at K = 6. Something walks the whole node table; worth finding.
 
 The lesson: the cost is the value representation at the boundary, not the graph. Every small Nat that leaves Wasm is boxed as `Rc<Value::Nat(BigUint)>`, every array is an `im_rc::Vector` grown one push at a time, and every import goes through wasmtime's catch_unwind wrapper. Next: keep numbers and arrays in Wasm's representation across a compiled region (as hazel-jit's lists cross as segments), and find that full-table walk.
+
+### Unboxing 1: pushes onto an owned accumulator in place (7c498c7, run 48198104373)
+
+A parameter is *owned* when no other Wasm local can hold its handle. mixed.rs `reads_at` checks that every occurrence only reads it through an import (or is the body's result), or is the array of a `prim "arrayPushBack"` passed in a self-call. A push in a tail self-call then goes to `$h_apush`, which pushes in the slot itself when `Shared::get_mut` finds no other reference. Ownership is off if any non-tail self-call remains. Switch cases and a block's last expression are tail positions now.
+
+The before and after numbers come from different runners, so each speedup is against the interpreter on its own runner:
+
+| Configuration | Repair before | Repair after | Speedup over interpreted | In place |
+|---|---|---|---|---|
+| 10,000 elements, K = 6 | 36.0 ms | 26.8 ms | 4.0× → 4.8× | 97% |
+| 10,000 elements, K = 16 | 34.1 ms | 19.7 ms | 6.5× → 10.8× | 99% |
+| 1,000 elements, K = 12 | | | 7.1× → 13.1× | |
+
+The compiled plain sort went from 10× to 16× over interpreted. Counts agree throughout. tests/own.rs checks the emitted code. The profile's shape is unchanged: imports about half, the graph about a tenth.
