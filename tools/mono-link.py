@@ -41,7 +41,7 @@ run("wasm-as", *FEAT, os.path.join(OUT, "dispatcher.wat"), "-o", os.path.join(OU
 merge += [os.path.join(OUT, "dispatcher.wasm"), "jitbodies"]
 for i in range(n):
     merge += [os.path.join(OUT, f"b{i}.wasm"), f"b{i}"]
-run("wasm-merge", *FEAT, *merge, "-o", os.path.join(OUT, "mono.wasm"))
+run("wasm-merge", *FEAT, "--rename-export-conflicts", *merge, "-o", os.path.join(OUT, "mono.wasm"))
 run("wasm-opt", *FEAT, "-O3", os.path.join(OUT, "mono.wasm"), "-o", os.path.join(OUT, "mono-O3.wasm"))
 for f in ["mono.wasm", "mono-O3.wasm"]:
     print(f, os.path.getsize(os.path.join(OUT, f)), "bytes")
