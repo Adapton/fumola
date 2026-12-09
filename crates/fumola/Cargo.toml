@@ -72,6 +72,10 @@ name = "fumola"
 path = "src/bin/fumola.rs"
 required-features = ["repl"]
 
+[[bin]]
+name = "fumola-eval"
+path = "src/bin/fumola-eval.rs"
+
 [[bench]]
 name = "benchmark"
 harness = false

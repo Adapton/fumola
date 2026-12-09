@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # ^ticket(1004), shared representation, go/no-go: how much slower is the runtime itself (interpreter, Adapton graph,
-# im_rc, bigints) when compiled to Wasm? The same `fumola` CLI built native and for wasm32-wasip1 (run by the
+# im_rc, bigints) when compiled to Wasm? The same `fumola-eval` (the CLI's eval without the REPL) built native and for wasm32-wasip1 (run by the
 # wasmtime CLI), on report 87's bench, in ONE job on one runner, rounds interleaved.
-#   ROUNDS=3 python3 tools/runtime-wasm.py target/release/fumola fumola.wasm 1000:4,12 10000:6,16
+#   ROUNDS=3 python3 tools/runtime-wasm.py target/release/fumola-eval fumola-eval.wasm 1000:4,12 10000:6,16
 import os, random, re, statistics, subprocess, sys
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.join(HERE, "..")
 NATIVE, WASM = sys.argv[1], sys.argv[2]
