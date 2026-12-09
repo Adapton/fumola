@@ -574,6 +574,8 @@ fn thunk(cx: &mut Cx, body: &Exp_) -> Result<String, String> {
 pub mod mixed;
 /// the linking probe's runtime operations (^ticket(1005)), shared with crates/fumola_rt_probe
 pub mod probe_core;
+/// the direct-read probe's fixed layout (^ticket(1005)), shared with crates/fumola_rt_probe
+pub mod probe_flat;
 
 #[cfg(feature = "run")]
 pub mod run;

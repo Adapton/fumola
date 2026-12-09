@@ -2,12 +2,14 @@ name: Linking probe (Wasm to Wasm against host calls)
 
 # ^ticket(1005): what one runtime operation costs compiled code when the runtime is Wasm and the call is Wasm to Wasm,
 # against today's wasmtime host imports, the operation's body the same source in both (fumola_jit/src/probe_core.rs).
+# Also: the values in a fixed layout in the runtime's memory, read by compiled code with plain loads (probe_flat.rs).
 on:
   workflow_dispatch:
   push:
     branches: [ "exp/1004-*" ]
     paths:
       - "crates/fumola_jit/src/probe_core.rs"
+      - "crates/fumola_jit/src/probe_flat.rs"
       - "crates/fumola_jit/src/bin/fumola-link-probe.rs"
       - "crates/fumola_rt_probe/**"
       - ".github/workflows/link-probe.yml"
