@@ -26,3 +26,10 @@ wasmtime = { version = "25.0.3", optional = true }
 name = "fumola-mixed"
 path = "src/bin/fumola-mixed.rs"
 required-features = ["run"]
+
+# ^ticket(1005), the linking probe: the runtime's value operations called from Wasm as host imports (today) against the
+# same operations compiled to Wasm (crates/fumola_rt_probe) and called Wasm to Wasm
+[[bin]]
+name = "fumola-link-probe"
+path = "src/bin/fumola-link-probe.rs"
+required-features = ["run"]
