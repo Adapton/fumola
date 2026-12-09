@@ -15,6 +15,10 @@ def run(prog, jit, prof):
     env = dict(os.environ, FUMOLA_JIT="1" if jit else "0", FUMOLA_JIT_PROF="1" if prof else "0")
     r = subprocess.run([BIN, "--log-warn", "eval", prog, "-i", *MODS], cwd=ROOT, capture_output=True, text=True, env=env, timeout=3600)
     reps = [tuple(int(x) for x in t.split(", ")) for t in re.findall(r"\((\d+(?:, \d+){5})\)", r.stdout)]
+    global NAMES
+    nm = re.search(r"PROF_NAMES (\S*)", r.stderr)
+    if nm:
+        NAMES = nm.group(1).split(",")
     m = re.search(r"PROF_SNAPS (\S*)", r.stderr)
     snaps = [[int(x) for x in row.split(",")] for row in m.group(1).split(";")] if m and m.group(1) else []
     tot = re.search(r"PROF_MS .*", r.stderr)
@@ -25,8 +29,18 @@ def diff(a, b):
 
 def show(label, parts):
     t = sum(parts)
-    cells = " ".join(f"{n}={v / 1e3:.2f}ms({100 * v / max(t, 1):.0f}%)" for n, v in zip(NAMES, parts) if v > 0)
+    # each import's own category ("i:<name>") summed as "import", then listed apart, largest first
+    agg, imps = {}, []
+    for n, v in zip(NAMES, parts):
+        if n.startswith("i:"):
+            agg["import"] = agg.get("import", 0) + v
+            if v > 0: imps.append((v, n[2:]))
+        else:
+            agg[n] = agg.get(n, 0) + v
+    cells = " ".join(f"{n}={v / 1e3:.2f}ms({100 * v / max(t, 1):.0f}%)" for n, v in agg.items() if v > 0)
     print(f"  {label}: total={t / 1e3:.2f}ms {cells}", flush=True)
+    if imps:
+        print("    imports: " + " ".join(f"{n}={v / 1e3:.2f}ms({100 * v / max(t, 1):.0f}%)" for v, n in sorted(imps, reverse=True)), flush=True)
 
 for spec in sys.argv[2:]:
     size, ks = spec.split(":")
