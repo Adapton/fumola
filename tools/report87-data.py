@@ -26,8 +26,10 @@ def run(prog, jit):
     t = time.time()
     r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, env=dict(os.environ, FUMOLA_JIT=jit), timeout=3600)
     wall = time.time() - t
-    line = (re.findall(r'"chunks .*"', r.stdout) or [""])[-1]
+    line = (re.findall(r'"(?:shape \d+ \d+ \d+ )?chunks .*"', r.stdout) or [""])[-1]
     head = {k: int(v) for k, v in re.findall(r"(chunks|cells|nodes|plain|native|build) (\d+)", line)}
+    sh = re.search(r"shape (\d+) (\d+) (\d+)", r.stdout)
+    if sh: head.update(leaves=int(sh[1]), depth=int(sh[2]), root_left=int(sh[3]))
     reps = [[int(x) for x in t.split(", ")] for t in re.findall(r"\((\d+(?:, \d+){5})\)", line)]
     rss = re.findall(r"RSS_KB (\d+)", r.stderr)
     return {"ok": bool(reps), "exit": r.returncode, "wrong": "WRONG" in line, "wall_s": round(wall, 2),
@@ -55,7 +57,7 @@ for spec in sys.argv[2:]:
         for rnd in range(ROUNDS):
             for mode, jit in modes:
                 x = run(prog, jit)
-                print(json.dumps({"n": size, "K": k, "mode": mode, "round": rnd, **({"cmp": CMP} if CMP else {}), **x}), flush=True)
+                print(json.dumps({"n": size, "K": k, "mode": mode, "round": rnd, **({"cmp": CMP} if CMP else {}), **({"shape": os.environ["SHAPE"]} if os.environ.get("SHAPE") else {}), **x}), flush=True)
 
 # ---- Rust's sorts, at every size, in this job
 RW, RP = os.environ.get("RUST_WASM"), os.environ.get("RUST_PROBE")

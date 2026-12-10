@@ -1287,6 +1287,14 @@ module {
     switch t { case null 0; case (?r) reduce_(r, 0, sizeOne, sizeAdd) }
   };
   func sizeOne<X>(_s : Symbol, _x : X) : Nat { 1 };
+  /// A tree's shape: its leaves, its depth, and the leaves left of its root (^ticket(1008): how lopsided the chunk trees are)
+  public func treeShape<X>(t : ?SeqTree_<X>) : (Nat, Nat, Nat) {
+    switch t { case null (0, 0, 0); case (?r) reduce_(r, (0, 0, 0), shapeOne, shapeAdd) }
+  };
+  func shapeOne<X>(_s : Symbol, _x : X) : (Nat, Nat, Nat) { (1, 1, 0) };
+  func shapeAdd(_s : Symbol, a : (Nat, Nat, Nat), b : (Nat, Nat, Nat)) : (Nat, Nat, Nat) {
+    (a.0 + b.0, 1 + (if (a.1 > b.1) a.1 else b.1), a.0)
+  };
   func sizeAdd(_s : Symbol, a : Nat, b : Nat) : Nat { a + b };
 
   /// mergeSort by a balanced split (^report(85), ^ticket(990); Matthew, 2026-12-07: "introduce an intermediary inductive step for
@@ -1345,6 +1353,35 @@ module {
           case (#cartesian) LazyList.mergeCartesian(left, right);
           case _ { do within space (cutSym) { LazyList.mergeInductive(left, right) } };
         }
+      };
+    }
+  };
+
+  /// The chunked sort by a comparator, divided by the balanced cut instead of the level tree's shape (^ticket(1008); Matthew,
+  /// 2026-12-10: "I assumed we were doing that as a best practice"). `chunkTreeSortBy_` merges along `fromList`'s tree over the
+  /// chunks, balanced only in expectation; this divides the list of chunks as `balancedMergeSort_` divides elements: each run
+  /// cut at the highest gap in its middle third, each side's sort named by the cut's symbol and the side, the merge within the
+  /// cut's space. A run of one cell is a leaf chunk sorted in one step (`leafSortedBy`; a placeholder's empty chunk sorts to
+  /// nothing). The count of cells is taken in the result's thunk, so an edit that joins two chunks is seen.
+  public func balancedChunkSortBy_<X>(head : List.List_<[(Symbol, X)]>, k : Nat, le : (X, X) -> Bool) : ChunkList_<X> {
+    let nil = `(nilChunks) := thunk { null };
+    `balancedChunkResult := thunk {
+      let xs = @(head);
+      balancedChunkRun(xs, chunkCount(xs, 0), k, le, nil)
+    }
+  };
+  func chunkCount<X>(xs : List.List<X>, n : Nat) : Nat {
+    switch xs { case null n; case (?c) chunkCount(@(c.next), n + 1) }
+  };
+  func balancedChunkRun<X>(xs : List.List<[(Symbol, X)]>, n : Nat, k : Nat, le : (X, X) -> Bool, nil : ChunkList_<X>) : ChunkList<X> {
+    switch xs {
+      case null null;
+      case (?c) {
+        if (n <= 1) { return leafSortedBy(c.symbol, c.element, nil, le) };
+        let (best, bestCell, cutSym) = balancedCut(c.next, c.symbol, n);
+        let left = force (cutSym(`CL) := thunk { balancedChunkRun(xs, best, k, le, nil) });
+        let right = force (cutSym(`CR) := thunk { balancedChunkRun(bestCell, n - best, k, le, nil) });
+        do within space (`cmerge(cutSym)) { chunkMergeBy(left, 0, right, 0, [], k, nil, le) }
       };
     }
   };

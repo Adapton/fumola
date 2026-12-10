@@ -13,6 +13,9 @@ KIND = os.environ.get("CMP", "nat")
 MK, LE, TY = {"nat": ("natOf", "natLe", "Nat"), "record": ("recordOf", "recordLe", "(Nat, Nat, Nat)"), "point": ("pointOf", "pointLe", "(Nat, Nat)"),
               "seq16": ("seq16Of", "seqLe", "[Nat]"), "seq128": ("seq128Of", "seqLe", "[Nat]")}[KIND]
 STICKY = os.environ.get("STICKY")
+# SHAPE=balanced: the chunks divided by the balanced cut (Seq.balancedChunkSortBy_), not by the level tree's shape
+SHAPE = os.environ.get("SHAPE", "tree")
+SORT = "M.balancedChunkSortBy_(head, k, le)" if SHAPE == "balanced" else "M.chunkTreeSortBy_(force tree_, k, le)"
 sticky = f"  M.setStickyLevel({int(STICKY)});\n" if STICKY else ""
 removals = "".join(f'  let out = out # " " # debug_show({p}) # ":" # one({p});\n' for p in positions)
 print(f'''import A "fumola/system/adapton";
@@ -54,7 +57,7 @@ do {{
   let chunks = M.chunkInput(array, k);
   let head = do within space `inputList {{ `inputHead := List.fromIter(chunks.vals()) }};
   let tree_ = `LevelTreeFromList := thunk {{ do within space `inputTree {{ M.fromList(@(head)) }} }};
-  let sorted_ = `Sorted := thunk {{ do within space `mergeSort {{ M.chunkTreeSortBy_(force tree_, k, le) }} }};
+  let sorted_ = `Sorted := thunk {{ do within space `mergeSort {{ {SORT} }} }};
   let output_ = `Output := thunk {{ M.chunkStreamVals(force (force sorted_), []) }};
   let outTree_ = `OutTree := thunk {{ do within space `outputTree {{ M.chunkStreamTree(force (force sorted_)) }} }};
   let tree0 = force outTree_;
@@ -78,7 +81,8 @@ do {{
         # check(got)
     }})
   }};
-  let out = "chunks " # debug_show(chunks.size()) # " cells " # debug_show(cellsOut) # " nodes " # debug_show(built)
+  let shape = M.treeShape(force tree_);
+  let out = "shape " # debug_show(shape.0) # " " # debug_show(shape.1) # " " # debug_show(shape.2) # " chunks " # debug_show(chunks.size()) # " cells " # debug_show(cellsOut) # " nodes " # debug_show(built)
     # " plain " # debug_show(tp1 - tp0) # " native 0 build " # debug_show(tb1 - tb0) # (if ok0 "" else " WRONG")
     # " root " # debug_show(rootAt) # ":" # one(rootAt);
 {removals}  out
