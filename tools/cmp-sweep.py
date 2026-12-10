@@ -64,6 +64,8 @@ do {{
   let tb1 = clock();
   let out0 = force output_;
   let ok0 = out0.size() == size and sortedUnder(out0, 0) and plainSorted.size() == size and sortedUnder(plainSorted, 0);
+  // (STABLE=1) the output equal to the plain merge sort's, element for element: both stable, so ties in input order
+  func sameAt(a : [{TY}], b : [{TY}], i : Nat) : Bool {{ if (i >= a.size()) true else if (a[i] == b[i]) sameAt(a, b, i + 1) else false }};
   let built = A.Native.size(A.Native.nodeValsNow());
   let cellsOut = M.chunkStreamCells(force (force sorted_), 0);
   func check(got : [{TY}]) : Text {{ if (got.size() + 1 == size and sortedUnder(got, 0)) "" else "WRONG" }};
@@ -82,7 +84,8 @@ do {{
     }})
   }};
   let shape = M.treeShape(force tree_);
-  let out = "shape " # debug_show(shape.0) # " " # debug_show(shape.1) # " " # debug_show(shape.2) # " chunks " # debug_show(chunks.size()) # " cells " # debug_show(cellsOut) # " nodes " # debug_show(built)
+  let stable = {'"stable " # (if (out0.size() == plainSorted.size() and sameAt(out0, plainSorted, 0)) "yes " else "NO ") #' if os.environ.get("STABLE") else '""  #'} "";
+  let out = stable # "shape " # debug_show(shape.0) # " " # debug_show(shape.1) # " " # debug_show(shape.2) # " chunks " # debug_show(chunks.size()) # " cells " # debug_show(cellsOut) # " nodes " # debug_show(built)
     # " plain " # debug_show(tp1 - tp0) # " native 0 build " # debug_show(tb1 - tb0) # (if ok0 "" else " WRONG")
     # " root " # debug_show(rootAt) # ":" # one(rootAt);
 {removals}  out
