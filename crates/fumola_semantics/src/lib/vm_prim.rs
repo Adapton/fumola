@@ -486,7 +486,6 @@ mod collection {
         use super::super::*;
         use crate::{Share, value::Collection};
         use fumola_syntax::shared::FastClone;
-        use im_rc::vector;
 
         pub fn new<A: Active>(active: &mut A, v: Value_) -> Result<Step, Interruption> {
             if let Some(_) = crate::vm_match::pattern_matches_temps(&Pat::Literal(Literal::Unit), v)
@@ -517,7 +516,7 @@ mod collection {
                 // Note for later: immutable map updates are adding extra overhead here
                 // We could probably just tolerate this and use `Dynamic` values for performance-critical situations
                 let hm = Value::Collection(Collection::HashMap(hm));
-                let ret = Value::Tuple(vector![hm.share(), old.share()]);
+                let ret = Value::Tuple(crate::arr![hm.share(), old.share()]);
                 *active.cont() = cont_value(ret);
                 Ok(Step {})
             } else {
@@ -563,7 +562,7 @@ mod collection {
                     }
                 };
                 let hm = Value::Collection(Collection::HashMap(hm));
-                let ret = Value::Tuple(vector![hm.share(), old.share()]);
+                let ret = Value::Tuple(crate::arr![hm.share(), old.share()]);
                 *active.cont() = cont_value(ret);
                 Ok(Step {})
             } else {
@@ -613,7 +612,7 @@ mod array {
     pub fn pop_back<A: Active>(active: &mut A, args: Value_) -> Result<Step, Interruption> {
         if let Value::Array(m, mut vs) = args.get() {
             let last = vs.pop_back().ok_or(Interruption::IndexOutOfBounds)?;
-            answer(active, Value::Tuple(im_rc::vector![Value::Array(m, vs).share(), last]))
+            answer(active, Value::Tuple(crate::arr![Value::Array(m, vs).share(), last]))
         } else {
             type_mismatch!(file!(), line!())
         }
@@ -628,7 +627,7 @@ mod array {
                 return Err(Interruption::IndexOutOfBounds);
             }
             let right = left.split_off(i);
-            answer(active, Value::Tuple(im_rc::vector![Value::Array(m.clone(), left).share(), Value::Array(m, right).share()]))
+            answer(active, Value::Tuple(crate::arr![Value::Array(m.clone(), left).share(), Value::Array(m, right).share()]))
         } else {
             type_mismatch!(file!(), line!())
         }

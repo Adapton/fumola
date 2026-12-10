@@ -75,7 +75,7 @@ pub fn main(m: &super::Module) -> Result<Value_, String> {
     }).map(|_| ()))?;
     w(linker.func_wrap("fumola", "tuple", |mut c: Caller<'_, Host>| -> i64 {
         let h = c.data_mut();
-        h.vals.push(Value::Tuple(Vector::new()).share());
+        h.vals.push(Value::Tuple(fumola_semantics::arr::Arr::new()).share());
         ((h.vals.len() - 1) << 1) as i64
     }).map(|_| ()))?;
     w(linker.func_wrap("fumola", "array", |mut c: Caller<'_, Host>| -> i64 {
@@ -195,7 +195,7 @@ pub fn main(m: &super::Module) -> Result<Value_, String> {
         let h = c.data_mut();
         let vals = match &*h.dec(env) {
             Value::Tuple(vs) => vs.clone(),
-            Value::Unit => Vector::new(),
+            Value::Unit => fumola_semantics::arr::Arr::new(),
             _ => return err("a thunk's environment that is not a tuple"),
         };
         let (body, names) = h.thunks[k as usize].clone();

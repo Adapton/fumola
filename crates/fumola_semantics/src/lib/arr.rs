@@ -28,6 +28,12 @@ use std::hash::{Hash, Hasher};
 use std::mem::MaybeUninit;
 use std::rc::Rc;
 
+/// `arr![a, b, c]`: an array (or a tuple's fields) of these values, in a fixed layout.
+#[macro_export]
+macro_rules! arr {
+    ($($x:expr),* $(,)?) => { $crate::arr::Arr::from(vec![$($x),*]) };
+}
+
 #[repr(C)]
 pub struct Buf {
     /// data[0..used] are initialized, and never move.

@@ -305,7 +305,7 @@ fn nonempty_stack_cont<A: Active>(active: &mut A, v: Value_) -> Result<Step, Int
             done.push_back(v);
             match rest.pop_front() {
                 None => {
-                    *active.cont() = cont_value(Value::Tuple(done));
+                    *active.cont() = cont_value(Value::Tuple(done.into_iter().collect()));
                     Ok(Step {})
                 }
                 Some(next) => exp_conts(active, Tuple(done, rest), &next),
@@ -450,7 +450,7 @@ fn nonempty_stack_cont<A: Active>(active: &mut A, v: Value_) -> Result<Step, Int
                     let array = array
                         .into_iter()
                         .map(|(v1, v2)| {
-                            Value::Tuple(Vector::from(vec![v1.clone(), v2.clone()])).share()
+                            Value::Tuple(crate::arr![v1.clone(), v2.clone()]).share()
                         })
                         .collect();
                     let position = active.store().alloc_array_iter_position().local;

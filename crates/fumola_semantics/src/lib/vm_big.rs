@@ -478,7 +478,7 @@ fn eval_exp_no_deref<A: Active>(
                 bump(active, 0);
                 done.push_back(v);
             }
-            Ok(Value::Tuple(done).share())
+            Ok(Value::Tuple(done.into_iter().collect()).share())
         }
 
         // If => true. The chosen branch is the one place the machine sets

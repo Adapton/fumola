@@ -1,24 +1,27 @@
-name: Arrays in a fixed layout, against the persistent vector (one runner)
+name: A fixed layout, against the commit before it (one runner)
 
 # ^ticket(1005), rung 3 step 2: Fumola's arrays as a length and a shared contiguous buffer (crates/fumola_semantics/
 # src/lib/arr.rs) instead of im_rc's persistent vector. Builds the commit before the change (OLD) and this one, the
 # native compiler and the monolith for each, and times them in one job, rounds interleaved (tools/mono-bench.py):
 # today's compiler, the native interpreter (to 10,000) and the optimized monolith, old against new (step 4 on both
 # sides; the new side also at step 5, its fast path for an array's element and size).
+#
+# Then tuples (exp/1004-tuples): a tuple's fields in the same layout (Value::Tuple(Arr)), against 89c9a0c, the arrays alone.
 on:
   push:
     branches: [ "exp/1004-*" ]
     paths:
       - "crates/fumola_semantics/src/lib/arr.rs"
+      - "crates/fumola_semantics/src/lib/value.rs"
       - ".github/workflows/layout.yml"
   workflow_dispatch:
     inputs:
       old:
         description: "the commit before the change"
-        default: "0625061e1c992c188a9b6152cdb7d3afff9cf850"
+        default: "89c9a0cfd238758b02d518bb012c77b3acff8412"
 
 env:
-  OLD: ${{ github.event.inputs.old || '0625061e1c992c188a9b6152cdb7d3afff9cf850' }}
+  OLD: ${{ github.event.inputs.old || '89c9a0cfd238758b02d518bb012c77b3acff8412' }}
   SIZES: "500:9 1000:10 10000:6,14 50000:10,18 100000:10,18"
 
 jobs:

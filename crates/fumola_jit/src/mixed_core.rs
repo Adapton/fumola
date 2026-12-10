@@ -355,7 +355,7 @@ pub fn op_rel<C: Cx>(c: &mut C, op: i32, a: i64, b: i64) -> anyhow::Result<i64> 
 pub fn op_tuple<C: Cx>(c: &mut C) -> i64 {
         let _g = prof::Guard::new(prof::IMPORT_BASE + 2); // tuple
         let h = c.h();
-        h.vals.push(Value::Tuple(Vector::new()).share());
+        h.vals.push(Value::Tuple(fumola_semantics::arr::Arr::new()).share());
         ((h.vals.len() - 1) << 2) as i64
 }
 
@@ -563,7 +563,7 @@ pub fn op_match<C: Cx>(c: &mut C, k: i32, v: i64) -> i64 {
         match fumola_semantics::vm_match::pattern_matches(Env::new(), &pat.0, h.dec(v)) {
             None => -2,
             Some(env) => {
-                let vs: Vector<Value_> = names.iter().map(|n| env.get(n).cloned().unwrap_or_else(|| Value::Unit.share())).collect();
+                let vs: fumola_semantics::arr::Arr = names.iter().map(|n| env.get(n).cloned().unwrap_or_else(|| Value::Unit.share())).collect();
                 h.enc(Value::Tuple(vs).share())
             }
         }

@@ -166,7 +166,7 @@ pub enum Value {
     Text(Text),
     Blob(Vec<u8>),
     Array(Mut, Arr),
-    Tuple(Vector<Value_>),
+    Tuple(Arr),
     Object(HashMap<Id, FieldValue>),
     Option(Value_),
     Variant(Id, Option<Value_>),
@@ -524,7 +524,7 @@ impl Value {
         }
     }
 
-    pub fn into_tuple_or<E>(&self, err: E) -> Result<Vector<Value_>, E> {
+    pub fn into_tuple_or<E>(&self, err: E) -> Result<Arr, E> {
         match self {
             Value::Tuple(vs) => Ok(vs.clone()),
             _ => Err(err),
