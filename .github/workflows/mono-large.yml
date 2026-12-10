@@ -1,0 +1,69 @@
+name: Report 87 Table 19 in the monolith, 100,000 to 500,000 (one runner)
+
+# ^report(87) Table 19, again with the monolith in place of the hybrid (Matthew, 2026-12-10): the runtime compiled to
+# Wasm with every recorded body linked in and optimized (wasm-opt -O3), against the hybrid (the native runtime, each
+# body its own module), both at step 6, rounds interleaved (tools/mono-bench.py). The monolith is wasm32: 4 GB at most.
+on:
+  push:
+    branches: [ "trial/1004-large2" ]
+    paths:
+      - ".github/workflows/mono-large.yml"
+      - "tools/mono-bench.py"
+  workflow_dispatch:
+
+env:
+  SIZES: "100000:8,18 200000:8,18 300000:10,18 400000:10,18 500000:10,18"
+
+jobs:
+  mono-large:
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install latest nightly
+        uses: actions-rs/toolchain@v1
+        with:
+          toolchain: nightly
+          override: true
+      - run: rustup target add wasm32-wasip1
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: monolarge-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            monolarge-${{ runner.os }}-
+            mono-${{ runner.os }}-
+      - name: wasmtime CLI 25.0.3 and Binaryen 119
+        run: |
+          curl -sSL https://github.com/bytecodealliance/wasmtime/releases/download/v25.0.3/wasmtime-v25.0.3-x86_64-linux.tar.xz | tar xJ
+          echo "$PWD/wasmtime-v25.0.3-x86_64-linux" >> "$GITHUB_PATH"
+          curl -sSL https://github.com/WebAssembly/binaryen/releases/download/version_119/binaryen-version_119-x86_64-linux.tar.gz | tar xz
+          echo "$PWD/binaryen-version_119/bin" >> "$GITHUB_PATH"
+      - name: Build (native compiler; the runtime as Wasm)
+        run: |
+          cargo build --release -p fumola_jit --features run --bin fumola-mixed
+          RUSTFLAGS="-Zexport-executable-symbols -C link-arg=-zstack-size=536870912" cargo build --release -p fumola_mono --target wasm32-wasip1
+      - name: Record the bodies and link the monolith
+        env:
+          RUST_MIN_STACK: "1073741824"
+        run: |
+          set -e
+          ulimit -s unlimited
+          tools/mono-record.sh target/release/fumola-mixed mono-dump $SIZES
+          python3 tools/mono-link.py target/wasm32-wasip1/release/fumola-mono.wasm mono-dump mono-out
+      - name: The hybrid and the monolith, one runner, rounds interleaved
+        env:
+          RUST_MIN_STACK: "1073741824"
+        run: |
+          set -o pipefail
+          ulimit -s unlimited
+          lscpu | grep -E 'Model name|^CPU\(s\)' || true
+          ONLY=native_s6,mono_O3_s6 ROUNDS=3 COUNT=30 timeout 19000 python3 tools/mono-bench.py target/release/fumola-mixed mono-out $SIZES 2>&1 | tee mono-large.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mono-large
+          path: mono-large.txt

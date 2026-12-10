@@ -33,13 +33,18 @@ if os.environ.get("OLD_OUT"):
 if os.environ.get("ONLY"):
     VARIANTS = {k: v for k, v in VARIANTS.items() if k in os.environ["ONLY"].split(",")}
 def run(cmd, env, prog):
-    r = subprocess.run([*cmd, "--log-warn", "eval", prog, "-i", *MODS], cwd=ROOT, capture_output=True, text=True, env=dict(os.environ, **env), timeout=3600)
+    # (^report(87) Table 19, the monolith beside the hybrid) each run's peak memory, by /usr/bin/time
+    timed = ["/usr/bin/time", "-f", "RSS_KB %M"] if os.path.exists("/usr/bin/time") else []
+    r = subprocess.run([*timed, *cmd, "--log-warn", "eval", prog, "-i", *MODS], cwd=ROOT, capture_output=True, text=True, env=dict(os.environ, **env), timeout=3600)
+    rss = re.findall(r"RSS_KB (\d+)", r.stderr)
+    head_rss = int(rss[-1]) if rss else 0
     line = (re.findall(r'"chunks .*"', r.stdout) or [""])[-1]
     reps = [tuple(int(x) for x in t.split(", ")) for t in re.findall(r"\((\d+(?:, \d+){5})\)", line)]
     head = {k: int(v) for k, v in re.findall(r"(plain|native|build) (\d+)", line)}
     mono = (re.findall(r"MONO .*", r.stderr) or [""])[-1]
     if not reps:
         sys.stderr.write(f"{cmd[0]} {cmd[-1]}: exit {r.returncode}\n{r.stderr[-1500:]}\n{r.stdout[-400:]}\n")
+    head["rss"] = head_rss
     return reps, head, "WRONG" in line, mono
 for spec in sys.argv[3:]:
     size, ks = spec.split(":")
@@ -48,7 +53,7 @@ for spec in sys.argv[3:]:
         which = "at:" + ",".join(map(str, sorted(random.Random(7).sample(range(1, size), COUNT))))
         prog = subprocess.run([sys.executable, os.path.join(HERE, "chunk-time-sweep.py"), "inductive", str(size), str(k), which],
                               env=dict(os.environ, STICKY=str(k + 3)), capture_output=True, text=True, check=True).stdout
-        res = {v: {"r": [], "s": [], "p": [], "b": [], "counts": None, "wrong": False, "mono": ""} for v in VARIANTS}
+        res = {v: {"r": [], "s": [], "p": [], "b": [], "n": [], "rss": 0, "counts": None, "wrong": False, "mono": "", "failed": 0} for v in VARIANTS}
         slow = lambda v: v in ("wasm_interp", "interp", "interp_old") and size > int(os.environ.get("INTERP_MAX", "10000"))
         res = {v: x for v, x in res.items() if not slow(v)}
         # (the runtime as Wasm, interpreting, takes minutes a run past 10,000 elements: left out there)
@@ -58,13 +63,17 @@ for spec in sys.argv[3:]:
                 reps, head, wrong, mono = run(cmd, env, prog)
                 x = res[name]
                 if not reps:
+                    x["failed"] += 1
                     continue
                 if x["counts"] is None: x["counts"] = [r[1:5] for r in reps]
                 x["r"].append(statistics.median(r[0] for r in reps) / 1e3)
                 x["s"].append(statistics.median(r[5] for r in reps) / 1e3)   # (the repair alone, to the sorted stream; r[0] adds reading the whole output)
                 x["p"].append(head.get("plain", 0) / 1e3); x["b"].append(head.get("build", 0) / 1e3)
+                # the program's own arraySort: native in the hybrid, Wasm in the monolith
+                x["n"].append(head.get("native", 0) / 1e3); x["rss"] = max(x["rss"], head.get("rss", 0))
                 x["wrong"] |= wrong; x["mono"] = mono or x["mono"]
-        base = res["native_mixed"]["counts"]
+        base = next((x["counts"] for x in res.values() if x["counts"] is not None), None)
         agree = base is not None and all(res[n]["counts"] == base for n in res if res[n]["counts"] is not None)
-        cells = " ".join(f"{n} repair={statistics.median(x['r']):.2f} stream={statistics.median(x['s']):.2f} plain={statistics.median(x['p']):.1f} build={statistics.median(x['b']):.1f}" for n, x in res.items() if x["r"])
+        cells = " ".join((f"{n} repair={statistics.median(x['r']):.2f} stream={statistics.median(x['s']):.2f} plain={statistics.median(x['p']):.1f} build={statistics.median(x['b']):.1f} native={statistics.median(x['n']):.1f} rss_mb={x['rss'] / 1024:.0f}"
+                          if x["r"] else f"{n} failed={x['failed']}") for n, x in res.items())
         print(f"n={size} K={k} rounds={ROUNDS} counts_agree={agree} wrong={any(x['wrong'] for x in res.values())} {cells} | {next((x['mono'] for x in res.values() if x['mono']), '')}", flush=True)
