@@ -1,0 +1,17 @@
+[package]
+name = "fumola_mono"
+version = "0.1.0"
+edition = "2021"
+description = "The monolithic Wasm (^ticket(1005)): Fumola's runtime as Wasm, linked ahead of time with the bodies its compiler makes"
+license = "Apache-2.0"
+
+[[bin]]
+name = "fumola-mono"
+path = "src/main.rs"
+
+[dependencies]
+fumola = { path = "../fumola", default-features = false }
+fumola_syntax = { path = "../fumola_syntax" }
+fumola_semantics = { path = "../fumola_semantics" }
+fumola_jit = { path = "../fumola_jit" }
+anyhow = "1"
