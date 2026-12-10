@@ -13,7 +13,7 @@ HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.join(HERE, "..
 WASM = sys.argv[1]
 MODS = sorted(os.path.join(dp, f)[len(ROOT) + 1:] for dp, _, fs in os.walk(os.path.join(ROOT, "fumola")) for f in fs if f.endswith(".fumola"))
 ROUNDS = int(os.environ.get("ROUNDS", "3"))
-NODE = ["node", f"--stack-size={os.environ.get('NODE_STACK', '900000')}", os.path.join(HERE, "mono-dyn.mjs"), WASM]
+NODE = ["node", os.path.join(HERE, "mono-dyn.mjs"), WASM]  # (the runtime runs in a worker, with a large stack)
 MS = "fumola/examples/mergeSort/mergeSort.fumola"
 CASES = [
     ("size 23 to 24", "exampleMergeSort", "generateSceneFullDemand(10, 23, null)", "generateSceneFullDemand(10, 24, null)"),

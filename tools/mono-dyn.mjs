@@ -4,7 +4,7 @@
 // shared function table that the runtime calls through (a small dispatcher module, call_indirect). Node, as a stand-in
 // for a browser: the same WebAssembly API, and WASI for the runtime's files and clock.
 //
-//   FUMOLA_JIT=1 FUMOLA_MONO_DYN=1 node --stack-size=... tools/mono-dyn.mjs <fumola-mono.wasm> eval <program> -i <files...>
+//   FUMOLA_JIT=1 FUMOLA_MONO_DYN=1 node tools/mono-dyn.mjs <fumola-mono.wasm> eval <program> -i <files...>
 //   FUMOLA_JIT=0 ... the same runtime interpreting (the browser hybrid, as Fumola runs in a page today)
 //
 // The runtime must be built with its operations exported (RUSTFLAGS=-Zexport-executable-symbols), as for the monolith.
@@ -12,9 +12,24 @@
 import { readFileSync } from "node:fs";
 import { WASI } from "node:wasi";
 import { argv, env, exit, stderr } from "node:process";
+import { Worker, isMainThread, workerData } from "node:worker_threads";
 import wabtInit from "wabt";
 
-const [, , wasmPath, ...args] = argv;
+// The runtime recurses deeply, and compiled Wasm runs on the thread's own stack. A main thread told by --stack-size
+// that it has more stack than the OS gave it segfaults; a worker gets the stack it asks for (MONO_DYN_STACK_MB), as a
+// page would run this in a worker too.
+if (isMainThread) {
+  const w = new Worker(new URL(import.meta.url), {
+    workerData: { args: argv.slice(2) }, env,
+    resourceLimits: { stackSizeMb: Number(env.MONO_DYN_STACK_MB || 1024) },
+  });
+  w.on("error", (e) => { stderr.write("mono-dyn: " + ((e && e.stack) || e) + "\n"); exit(1); });
+  w.on("exit", (code) => exit(code));
+} else {
+  await main();
+}
+async function main() {
+const [wasmPath, ...args] = workerData.args;
 if (!wasmPath) {
   stderr.write("usage: node tools/mono-dyn.mjs <fumola-mono.wasm> eval <program> -i <files...>\n");
   exit(2);
@@ -76,4 +91,6 @@ rt = new WebAssembly.Instance(runtime, {
 });
 const code = wasi.start(rt);
 if (env.FUMOLA_MONO_DYN_VERBOSE) stderr.write(`mono-dyn: ${compiled} bodies linked, ${failed} not\n`);
-exit(code ?? 0);
+// let the worker's output drain, then end with the program's code
+process.exitCode = code ?? 0;
+}

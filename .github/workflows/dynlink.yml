@@ -50,7 +50,7 @@ jobs:
           MODS=$(find fumola -name '*.fumola' | sort)
           P='import MS "fumola/examples/mergeSort/mergeSort";
           do { let t0 = prim "clockMicros" (); let _ = MS.exampleMergeSort(); let t1 = prim "clockMicros" (); "example_us " # debug_show (t1 - t0) }'
-          FUMOLA_JIT=1 FUMOLA_MONO_DYN=1 FUMOLA_MONO_DYN_VERBOSE=1 node --stack-size=900000 tools/mono-dyn.mjs target/wasm32-wasip1/release/fumola-mono.wasm \
+          FUMOLA_JIT=1 FUMOLA_MONO_DYN=1 FUMOLA_MONO_DYN_VERBOSE=1 node tools/mono-dyn.mjs target/wasm32-wasip1/release/fumola-mono.wasm \
             --log-warn eval "$P" -i $MODS --edit fumola/examples/mergeSort/mergeSort.fumola "generateSceneFullDemand(10, 23, null)" "generateSceneFullDemand(10, 24, null)"
       - name: The edits, linked against interpreted, rounds interleaved
         run: |
