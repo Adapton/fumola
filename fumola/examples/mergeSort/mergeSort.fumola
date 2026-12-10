@@ -573,5 +573,21 @@ module {
     public func chunkedSort1000() : Nat { chunkedSort(10, 1000, 6, null) };
     public func chunkedSort10000() : Nat { chunkedSort(10, 10000, 9, null) };
     public func chunkedRemove10000() : Nat { chunkedSort(10, 10000, 9, ?4321) };
+    // (Matthew 2026-12-10: "examples for each setting of c") the same callers for each comparator, cheapest to dearest
+    public func chunkedSortNat1000() : Nat { chunkedSortWith(10, 1000, 6, null, natOf, natLe) };
+    public func chunkedSortNat10000() : Nat { chunkedSortWith(10, 10000, 9, null, natOf, natLe) };
+    public func chunkedRemoveNat10000() : Nat { chunkedSortWith(10, 10000, 9, ?4321, natOf, natLe) };
+    public func chunkedSortRecord1000() : Nat { chunkedSortWith(10, 1000, 6, null, recordOf, recordLe) };
+    public func chunkedSortRecord10000() : Nat { chunkedSortWith(10, 10000, 9, null, recordOf, recordLe) };
+    public func chunkedRemoveRecord10000() : Nat { chunkedSortWith(10, 10000, 9, ?4321, recordOf, recordLe) };
+    public func chunkedSortPoint1000() : Nat { chunkedSortWith(10, 1000, 6, null, pointOf, pointLe) };
+    public func chunkedSortPoint10000() : Nat { chunkedSortWith(10, 10000, 9, null, pointOf, pointLe) };
+    public func chunkedRemovePoint10000() : Nat { chunkedSortWith(10, 10000, 9, ?4321, pointOf, pointLe) };
+    public func chunkedSortSeq161000() : Nat { chunkedSortWith(10, 1000, 6, null, seq16Of, seqLe) };
+    public func chunkedSortSeq1610000() : Nat { chunkedSortWith(10, 10000, 9, null, seq16Of, seqLe) };
+    public func chunkedRemoveSeq1610000() : Nat { chunkedSortWith(10, 10000, 9, ?4321, seq16Of, seqLe) };
+    public func chunkedSortSeq1281000() : Nat { chunkedSortWith(10, 1000, 6, null, seq128Of, seqLe) };
+    public func chunkedSortSeq12810000() : Nat { chunkedSortWith(10, 10000, 9, null, seq128Of, seqLe) };
+    public func chunkedRemoveSeq12810000() : Nat { chunkedSortWith(10, 10000, 9, ?4321, seq128Of, seqLe) };
 }
  

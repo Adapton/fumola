@@ -14,6 +14,8 @@ import json, os, random, re, shutil, subprocess, sys, time
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.join(HERE, "..")
 BIN = sys.argv[1]
 MODS = sorted(os.path.join(dp, f)[len(ROOT) + 1:] for dp, _, fs in os.walk(os.path.join(ROOT, "fumola")) for f in fs if f.endswith(".fumola"))
+# (^report(88)) SWEEP_GEN=cmp-sweep.py with CMP=<kind> sorts by a comparator written in Fumola; rows then carry "cmp"
+GEN = os.environ.get("SWEEP_GEN", "chunk-time-sweep.py"); CMP = os.environ.get("CMP")
 COUNT = int(os.environ.get("COUNT", "30")); ROUNDS = int(os.environ.get("ROUNDS", "3"))
 GTIME = shutil.which("time") and os.path.exists("/usr/bin/time")
 
@@ -48,12 +50,12 @@ for spec in sys.argv[2:]:
     modes = (("compiled", "1"),) if only == "compiled" else (("interp", "0"), ("compiled", "1"))
     for k in levels:
         which = "at:" + ",".join(map(str, sorted(random.Random(7).sample(range(1, size), COUNT))))
-        prog = subprocess.run([sys.executable, os.path.join(HERE, "chunk-time-sweep.py"), "inductive", str(size), str(k), which],
+        prog = subprocess.run([sys.executable, os.path.join(HERE, GEN), "inductive", str(size), str(k), which],
                               env=dict(os.environ, STICKY=str(k + 3)), capture_output=True, text=True, check=True).stdout
         for rnd in range(ROUNDS):
             for mode, jit in modes:
                 x = run(prog, jit)
-                print(json.dumps({"n": size, "K": k, "mode": mode, "round": rnd, **x}), flush=True)
+                print(json.dumps({"n": size, "K": k, "mode": mode, "round": rnd, **({"cmp": CMP} if CMP else {}), **x}), flush=True)
 
 # ---- Rust's sorts, at every size, in this job
 RW, RP = os.environ.get("RUST_WASM"), os.environ.get("RUST_PROBE")
@@ -74,7 +76,14 @@ if RW or RP:
                     m = re.search(r"rustsort (\d+) (\d+)", r.stdout)
                     print(json.dumps({"rust": "arraySort", "target": target, "n": n, "round": rnd, "ms": int(m[1]) / 1e3 if m else None,
                                       "sorted": int(m[2]) if m else None, "err": "" if m else (r.stdout + r.stderr)[-400:]}), flush=True)
-            if RP:
+            if RP and CMP:
+                for target, cmd in (("native", [RP]), ("wasm", ["wasmtime", "run", "--env", f"RUST_SORT_KIND={CMP}", RP + ".wasm"])):
+                    r = subprocess.run([*cmd, "21", str(n)], cwd=ROOT, capture_output=True, text=True, timeout=3600,
+                                       env=dict(os.environ, RUST_SORT_KIND=CMP))
+                    m = re.search(r"sort_us=([\d.]+)", r.stdout)
+                    print(json.dumps({"rust": "sort_by", "cmp": CMP, "target": target, "n": n, "round": rnd, "ms": float(m[1]) / 1e3 if m else None,
+                                      "err": "" if m else (r.stdout + r.stderr)[-400:]}), flush=True)
+            elif RP:
                 for target, cmd in (("native", [RP]), ("wasm", ["wasmtime", "run", RP + ".wasm"])):
                     r = subprocess.run([*cmd, "201", str(n)], cwd=ROOT, capture_output=True, text=True, timeout=3600)
                     m = re.search(r"sort_us=([\d.]+) sort_unstable_us=([\d.]+)", r.stdout)

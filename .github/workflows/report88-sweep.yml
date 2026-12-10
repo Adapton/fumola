@@ -1,0 +1,69 @@
+name: Report 88's comparator sweep
+
+# ^report(88), ^ticket(1008): report 87's chunked sort, by five comparators written in Fumola (tools/cmp-sweep.py, CMP),
+# one job per comparator; each job also times Rust's sort_by with the same comparator (rust_sort_probe, RUST_SORT_KIND).
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "exp/1004-*" ]
+    paths:
+      - "tools/cmp-sweep.py"
+      - ".github/workflows/report88-sweep.yml"
+
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        cmp: [nat, record, point, seq16, seq128]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install latest nightly
+        uses: actions-rs/toolchain@v1
+        with:
+          toolchain: nightly
+          override: true
+      - run: rustup target add wasm32-wasip1
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: jit-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: jit-${{ runner.os }}-
+      - name: wasmtime CLI 25.0.3
+        run: |
+          curl -sSL https://github.com/bytecodealliance/wasmtime/releases/download/v25.0.3/wasmtime-v25.0.3-x86_64-linux.tar.xz | tar xJ
+          echo "$PWD/wasmtime-v25.0.3-x86_64-linux" >> "$GITHUB_PATH"
+      - name: Build
+        run: |
+          cargo build --release -p fumola_jit --features run --bin fumola-mixed
+          cargo build --release -p rust_sort_probe
+          cargo build --release -p rust_sort_probe --target wasm32-wasip1
+          cp target/wasm32-wasip1/release/rust-sort-probe.wasm target/release/rust-sort-probe.wasm
+      - name: Smoke (200 elements, two removals, both modes)
+        env:
+          RUST_MIN_STACK: "1073741824"
+        run: |
+          ulimit -s unlimited
+          CMP=${{ matrix.cmp }} STICKY=7 python3 tools/cmp-sweep.py inductive 200 4 at:3,77 > smoke.fumola
+          for j in 0 1; do
+            FUMOLA_JIT=$j target/release/fumola-mixed --log-warn eval "$(cat smoke.fumola)" -i $(find fumola -name '*.fumola' | sort) | tail -2 | tee smoke-$j.txt
+            grep -q '"chunks' smoke-$j.txt && ! grep -q WRONG smoke-$j.txt
+          done
+      - name: The sweep
+        env:
+          RUST_MIN_STACK: "1073741824"
+        run: |
+          set -o pipefail
+          lscpu | grep -E 'Model name|^CPU\(s\)' || true
+          ulimit -s unlimited
+          SWEEP_GEN=cmp-sweep.py CMP=${{ matrix.cmp }} RUST_PROBE=target/release/rust-sort-probe ROUNDS=3 COUNT=30 timeout 19000 python3 tools/report87-data.py target/release/fumola-mixed 2000:2-10 10000:4-14@compiled 50000:6-16@compiled 100000:8,10,12,14,16@compiled 2>&1 | tee report88-${{ matrix.cmp }}.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: report88-${{ matrix.cmp }}
+          path: report88-${{ matrix.cmp }}.jsonl

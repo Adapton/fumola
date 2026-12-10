@@ -1,0 +1,85 @@
+import sys, random, os
+# ^ticket(1008), ^report(88): tools/chunk-time-sweep.py's bench, sorting by a comparator written in Fumola (CMP=nat,
+# record, point, seq16 or seq128: mergeSort.fumola's natLe, recordLe, pointLe, seqLe), so the merge function's cost is
+# an axis. The plain merge sort and the chunked sort with DCG (Seq.chunkTreeSortBy_) both take the comparator; "native"
+# is 0 (Rust's arraySort orders built-in values only: Rust's sort by the same comparator is rust_sort_probe's
+# RUST_SORT_KIND, timed beside this). Each output is checked sorted under the comparator, with the right count (ties
+# may come out in another order than the plain sort's).
+#   CMP=record STICKY=12 python3 tools/cmp-sweep.py inductive <size> <K> <count | at:p,q,...>
+naming, size, k, count = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+rng = random.Random(7)
+positions = [int(p) for p in count[3:].split(",")] if count.startswith("at:") else sorted(rng.sample(range(1, size), int(count)))
+KIND = os.environ.get("CMP", "nat")
+MK, LE, TY = {"nat": ("natOf", "natLe", "Nat"), "record": ("recordOf", "recordLe", "(Nat, Nat, Nat)"), "point": ("pointOf", "pointLe", "(Nat, Nat)"),
+              "seq16": ("seq16Of", "seqLe", "[Nat]"), "seq128": ("seq128Of", "seqLe", "[Nat]")}[KIND]
+STICKY = os.environ.get("STICKY")
+sticky = f"  M.setStickyLevel({int(STICKY)});\n" if STICKY else ""
+removals = "".join(f'  let out = out # " " # debug_show({p}) # ":" # one({p});\n' for p in positions)
+print(f'''import A "fumola/system/adapton";
+import M "fumola/collections/levelTree";
+import List "fumola/collections/List";
+import R "fumola/collections/randomInput";
+import MS "fumola/examples/mergeSort/mergeSort";
+do {{
+  let mk = MS.{MK}; let le = MS.{LE};
+  func elems(a : [(Symbol, Nat)], i : Nat, acc : [{TY}]) : [{TY}] {{ if (i >= a.size()) acc else elems(a, i + 1, prim "arrayPushBack" (acc, mk(a[i].1))) }};
+  func keyed(a : [(Symbol, Nat)], i : Nat, acc : [(Symbol, {TY})]) : [(Symbol, {TY})] {{ if (i >= a.size()) acc else keyed(a, i + 1, prim "arrayPushBack" (acc, (a[i].0, mk(a[i].1)))) }};
+  func mergeInto(l : [{TY}], r : [{TY}], i : Nat, j : Nat, acc : [{TY}]) : [{TY}] {{
+    if (i >= l.size()) prim "arrayConcat" (acc, prim "arraySlice" (r, j, r.size()))
+    else if (j >= r.size()) prim "arrayConcat" (acc, prim "arraySlice" (l, i, l.size()))
+    else if (le(l[i], r[j])) mergeInto(l, r, i + 1, j, prim "arrayPushBack" (acc, l[i]))
+    else mergeInto(l, r, i, j + 1, prim "arrayPushBack" (acc, r[j]))
+  }};
+  func plainSort(a : [{TY}]) : [{TY}] {{
+    if (a.size() <= 1) a else {{ let (l, r) = prim "arraySplitAt" (a, a.size() / 2); mergeInto(plainSort(l), plainSort(r), 0, 0, []) }}
+  }};
+  func sortedUnder(a : [{TY}], i : Nat) : Bool {{ if (i + 1 >= a.size()) true else if (le(a[i], a[i + 1])) sortedUnder(a, i + 1) else false }};
+  let count = func(c : Symbol) : Nat {{ @(`adapton(`counts)(c)) }};
+  let peekN = func(c : Symbol) : Nat {{ switch (A.peek(c)) {{ case (?n) n; case _ 0 }} }};
+  A.reset();
+{sticky}  let size = {size}; let k = {k};
+  let clock = func() : Nat {{ prim "clockMicros" () }};
+  let raw = R.generateRandomInput(10, size);
+  let array = keyed(M.stickyInput(raw), 0, []);
+  func highest(i : Nat, best : Nat, bestLevel : Nat) : Nat {{
+    if (i >= size) best
+    else {{ let l = prim "symbolLevel" (raw[i].0); if (l > bestLevel) highest(i + 1, i, l) else highest(i + 1, best, bestLevel) }}
+  }};
+  let rootAt = highest(1, 1, 0);
+  let rawVals = elems(raw, 0, []);
+  let tp0 = clock();
+  let plainSorted = plainSort(rawVals);
+  let tp1 = clock();
+  let tb0 = clock();
+  let chunks = M.chunkInput(array, k);
+  let head = do within space `inputList {{ `inputHead := List.fromIter(chunks.vals()) }};
+  let tree_ = `LevelTreeFromList := thunk {{ do within space `inputTree {{ M.fromList(@(head)) }} }};
+  let sorted_ = `Sorted := thunk {{ do within space `mergeSort {{ M.chunkTreeSortBy_(force tree_, k, le) }} }};
+  let output_ = `Output := thunk {{ M.chunkStreamVals(force (force sorted_), []) }};
+  let outTree_ = `OutTree := thunk {{ do within space `outputTree {{ M.chunkStreamTree(force (force sorted_)) }} }};
+  let tree0 = force outTree_;
+  let tb1 = clock();
+  let out0 = force output_;
+  let ok0 = out0.size() == size and sortedUnder(out0, 0) and plainSorted.size() == size and sortedUnder(plainSorted, 0);
+  let built = A.Native.size(A.Native.nodeValsNow());
+  let cellsOut = M.chunkStreamCells(force (force sorted_), 0);
+  func check(got : [{TY}]) : Text {{ if (got.size() + 1 == size and sortedUnder(got, 0)) "" else "WRONG" }};
+  let one = func(p : Nat) : Text {{
+    let s = M.stickySymbol(raw[p].0);
+    A.scratch(thunk {{
+      let m0 = count(`forceBeginCacheMiss); let r0 = count(`reevaluations); let e0 = peekN(`chunkElements); let g0 = peekN(`chunkMerged);
+      let t0 = clock();
+      M.chunkRemove(head, s);
+      let _ = force outTree_;
+      let tr = clock();
+      let got = force output_;
+      let t1 = clock();
+      debug_show((t1 - t0, count(`forceBeginCacheMiss) - m0, count(`reevaluations) - r0, peekN(`chunkElements) - e0, peekN(`chunkMerged) - g0, tr - t0))
+        # check(got)
+    }})
+  }};
+  let out = "chunks " # debug_show(chunks.size()) # " cells " # debug_show(cellsOut) # " nodes " # debug_show(built)
+    # " plain " # debug_show(tp1 - tp0) # " native 0 build " # debug_show(tb1 - tb0) # (if ok0 "" else " WRONG")
+    # " root " # debug_show(rootAt) # ":" # one(rootAt);
+{removals}  out
+}}''')

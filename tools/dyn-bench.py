@@ -23,6 +23,12 @@ CASES = [
     ("chunked: size 1,000 to 1,001, K = 6", "chunkedSort1000", "chunkedSort(10, 1000, 6, null)", "chunkedSort(10, 1001, 6, null)"),
     ("chunked: size 10,000 to 10,001, K = 9", "chunkedSort10000", "chunkedSort(10, 10000, 9, null)", "chunkedSort(10, 10001, 9, null)"),
     ("chunked: removed element 4,321 to 4,322 of 10,000, K = 9", "chunkedRemove10000", "chunkedSort(10, 10000, 9, ?4321)", "chunkedSort(10, 10000, 9, ?4322)"),
+    # (^report(88): one example for each comparator, the size by one)
+    ("by nat: size 1,000 to 1,001, K = 6", "chunkedSortNat1000", "chunkedSortWith(10, 1000, 6, null, natOf, natLe)", "chunkedSortWith(10, 1001, 6, null, natOf, natLe)"),
+    ("by record: size 1,000 to 1,001, K = 6", "chunkedSortRecord1000", "chunkedSortWith(10, 1000, 6, null, recordOf, recordLe)", "chunkedSortWith(10, 1001, 6, null, recordOf, recordLe)"),
+    ("by point: size 1,000 to 1,001, K = 6", "chunkedSortPoint1000", "chunkedSortWith(10, 1000, 6, null, pointOf, pointLe)", "chunkedSortWith(10, 1001, 6, null, pointOf, pointLe)"),
+    ("by seq16: size 1,000 to 1,001, K = 6", "chunkedSortSeq161000", "chunkedSortWith(10, 1000, 6, null, seq16Of, seqLe)", "chunkedSortWith(10, 1001, 6, null, seq16Of, seqLe)"),
+    ("by seq128: size 1,000 to 1,001, K = 6", "chunkedSortSeq1281000", "chunkedSortWith(10, 1000, 6, null, seq128Of, seqLe)", "chunkedSortWith(10, 1001, 6, null, seq128Of, seqLe)"),
 ]
 VARIANTS = {"interp": {"FUMOLA_JIT": "0", "MONO_DYN_STACK_MB": "64"}, "dyn": {"FUMOLA_JIT": "1", "FUMOLA_MONO_DYN": "1", "MONO_DYN_STACK_MB": "64"}}
 def program(fn):
