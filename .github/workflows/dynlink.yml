@@ -54,15 +54,17 @@ jobs:
           ls -la $W
           echo "ulimit -s: $(ulimit -s)"
           set +e
-          echo "=== 1. the prelude alone, the whole output"
-          MONO_DYN_STACK_MB=1024 FUMOLA_JIT=0 timeout 120 node --stack-trace-limit=50 tools/mono-dyn.mjs $W --log-warn eval "1 + 2" -i fumola/system/prelude.fumola 2>&1 | grep -v "ExperimentalWarning\|trace-warnings" | head -40; echo "exit ${PIPESTATUS[0]}"
           NOPRE=$(echo "$MODS" | grep -v prelude)
-          echo "=== 2. every module but the prelude, the trivial program, worker"
-          MONO_DYN_STACK_MB=1024 FUMOLA_JIT=0 timeout 120 node tools/mono-dyn.mjs $W --log-warn eval "1 + 2" -i $NOPRE 2>&1 | grep -v "ExperimentalWarning\|trace-warnings" | tail -5; echo "exit ${PIPESTATUS[0]}"
-          echo "=== 2b. every module but the prelude, the example, interpreted, worker"
-          MONO_DYN_STACK_MB=1024 FUMOLA_JIT=0 timeout 600 node tools/mono-dyn.mjs $W --log-warn eval "$P" -i $NOPRE 2>&1 | grep -v "ExperimentalWarning\|trace-warnings" | tail -5; echo "exit ${PIPESTATUS[0]}"
-          echo "=== 2c. every module but the prelude, the example, linked, worker"
-          MONO_DYN_STACK_MB=1024 FUMOLA_JIT=1 FUMOLA_MONO_DYN=1 FUMOLA_MONO_DYN_VERBOSE=1 timeout 600 node tools/mono-dyn.mjs $W --log-warn eval "$P" -i $NOPRE 2>&1 | grep -v "ExperimentalWarning\|trace-warnings" | tail -6; echo "exit ${PIPESTATUS[0]}"
+          for flags in "" "--liftoff-only" "--no-wasm-tier-up" "--no-liftoff" "--no-wasm-lazy-compilation"; do
+            echo "=== every module but the prelude, the trivial program, worker, node $flags"
+            MONO_DYN_STACK_MB=1024 FUMOLA_JIT=0 timeout 300 node $flags tools/mono-dyn.mjs $W --log-warn eval "1 + 2" -i $NOPRE 2>&1 | grep -v "ExperimentalWarning\|trace-warnings" | tail -4; echo "exit ${PIPESTATUS[0]}"
+          done
+          for flags in "--liftoff-only" "--no-wasm-tier-up"; do
+            echo "=== every module, the example, interpreted, worker, node $flags"
+            MONO_DYN_STACK_MB=1024 FUMOLA_JIT=0 timeout 600 node $flags tools/mono-dyn.mjs $W --log-warn eval "$P" -i $MODS 2>&1 | grep -v "ExperimentalWarning\|trace-warnings" | tail -4; echo "exit ${PIPESTATUS[0]}"
+            echo "=== every module, the example, linked, worker, node $flags"
+            MONO_DYN_STACK_MB=1024 FUMOLA_JIT=1 FUMOLA_MONO_DYN=1 FUMOLA_MONO_DYN_VERBOSE=1 timeout 600 node $flags tools/mono-dyn.mjs $W --log-warn eval "$P" -i $MODS 2>&1 | grep -v "ExperimentalWarning\|trace-warnings" | tail -5; echo "exit ${PIPESTATUS[0]}"
+          done
           echo "=== 3. the example under wasmtime, interpreted"
           curl -sSL https://github.com/bytecodealliance/wasmtime/releases/download/v25.0.3/wasmtime-v25.0.3-x86_64-linux.tar.xz | tar xJ
           for ss in 8000 60000 524288; do
