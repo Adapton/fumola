@@ -9,6 +9,10 @@ const PROGRAMS: &[(&str, &str)] = &[
     ("switch on variants", "func f(v : {#a : Nat; #b}) : Nat { switch v { case (#a n) n; case (#b) 1 } }; func go(i : Nat, acc : Nat) : Nat { if (i == 0) acc else go(i - 1, acc + f(if (i % 3 == 0) #a(i) else #b)) }; go(90, 0)"),
     ("text, handed back", "func f(i : Nat) : Text { if (i == 0) \"\" else \"x\" # f(i - 1) }; f(30)"),
     ("let patterns", "func f(p : (Nat, ?Nat)) : Nat { let (a, ?b) = p; a + b }; func go(i : Nat, acc : Nat) : Nat { if (i == 0) acc else go(i - 1, acc + f((i, ?1))) }; go(50, 0)"),
+    // (^ticket(1007): mergeSort's example pairs stopped in compiled code at float arithmetic) floats through
+    // compiled arithmetic and comparisons, which now take the interpreter's own operations for anything but whole numbers
+    // (the interpreter orders neither floats nor text: vm_ops says so, so neither does this test)
+    ("floats", "func f(x : Float, i : Nat) : Float { if (i == 0) x else f(x * 1.5 - (x / 2.0) + 0.25, i - 1) }; func g(i : Nat, acc : Float) : Float { if (i == 0) acc else g(i - 1, acc + f(1.0, 3) / 4.0) }; g(40, 0.0)"),
     ("merge sort", r#"
 func mergeInto(l : [Nat], r : [Nat], i : Nat, j : Nat, acc : [Nat]) : [Nat] {
   if (i >= l.size()) prim "arrayConcat" (acc, prim "arraySlice" (r, j, r.size()))

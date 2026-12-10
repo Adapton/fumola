@@ -32,7 +32,9 @@ pub(crate) fn num(i: BigInt) -> Value_ {
 pub(crate) fn bin(op: i32, a: &Value, b: &Value) -> anyhow::Result<Value_> {
     let (x, y) = match (int_of(a), int_of(b)) {
         (Some(x), Some(y)) => (x, y),
-        _ => return err("an arithmetic operation on something but numbers"),
+        // (^ticket(1007): mergeSort's example pairs, whose scenes add floats, stopped here) anything but whole numbers:
+        // the interpreter's own operation, so compiled code answers as it does (floats, text, and its errors)
+        _ => return general_bin(op, a, b),
     };
     Ok(match op {
         0 => num(x + y),
@@ -42,6 +44,43 @@ pub(crate) fn bin(op: i32, a: &Value, b: &Value) -> anyhow::Result<Value_> {
         4 if !y.is_zero() => num(x % y),
         _ => return err("a division by zero"),
     })
+}
+
+/// The interpreter's arithmetic (vm_ops::binop), for operands compiled code does not do itself; the op codes are the
+/// compiler's: Add, Sub, Mul, Div, Mod
+fn general_bin(op: i32, a: &Value, b: &Value) -> anyhow::Result<Value_> {
+    use fumola_syntax::ast::BinOp;
+    let o = match op {
+        0 => BinOp::Add,
+        1 => BinOp::Sub,
+        2 => BinOp::Mul,
+        3 => BinOp::Div,
+        4 => BinOp::Mod,
+        _ => return err("an arithmetic operation the compiler does not name"),
+    };
+    match fumola_semantics::vm_ops::binop(&None, o, a.clone().share(), b.clone().share()) {
+        Ok(v) => Ok(v.share()),
+        Err(i) => Err(anyhow::Error::msg(format!("{:?}", i))),
+    }
+}
+
+/// The interpreter's comparison (vm_ops::relop), as general_bin; the op codes: Eq, Neq, Lt, Gt, Le, Ge
+fn general_rel(op: i32, a: &Value, b: &Value) -> anyhow::Result<bool> {
+    use fumola_syntax::ast::RelOp;
+    let o = match op {
+        0 => RelOp::Eq,
+        1 => RelOp::Neq,
+        2 => RelOp::Lt,
+        3 => RelOp::Gt,
+        4 => RelOp::Le,
+        5 => RelOp::Ge,
+        _ => return err("a comparison the compiler does not name"),
+    };
+    match fumola_semantics::vm_ops::relop(&None, o, a.clone().share(), b.clone().share()) {
+        Ok(Value::Bool(t)) => Ok(t),
+        Ok(_) => err("a comparison that answered something but a Bool"),
+        Err(i) => Err(anyhow::Error::msg(format!("{:?}", i))),
+    }
 }
 
 pub(crate) fn rel(op: i32, a: &Value, b: &Value) -> anyhow::Result<bool> {
@@ -57,7 +96,8 @@ pub(crate) fn rel(op: i32, a: &Value, b: &Value) -> anyhow::Result<bool> {
         (3, Some(o)) => o == Greater,
         (4, Some(o)) => o != Greater,
         (5, Some(o)) => o != Less,
-        _ => return err("an ordering of something but numbers"),
+        // anything else ordered (floats, text): the interpreter's comparison
+        _ => return general_rel(op, a, b),
     })
 }
 
