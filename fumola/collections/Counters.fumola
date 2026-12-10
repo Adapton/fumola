@@ -39,4 +39,18 @@ module {
         }
     };
 
+    /// n more than it stood at (^ticket(996): the elements a chunk sorts).
+    public func add(symbol : Symbol, n : Nat) {
+        let p = ptr(symbol);
+        switch (A.peekCell(p)) {
+            case null { A.poke(p, n) };
+            case _ {
+                switch (A.peek(symbol)) {
+                    case null { A.poke(p, n) };
+                    case (?m) { A.poke(p, m + n) };
+                }
+            };
+        }
+    };
+
 }

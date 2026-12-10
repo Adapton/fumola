@@ -121,10 +121,6 @@ fn variant_vector<'a>(v: &'a im_rc::Vector<TypeTag_>) -> RcDoc<'a> {
     strict_concat(v.iter().map(|x| str("#").append(x.doc())), ";")
 }
 
-fn vector_tuple<'a, T: ToDoc + Clone>(v: &'a im_rc::Vector<T>) -> RcDoc<'a> {
-    enclose("(", vector(v, ","), ")")
-}
-
 fn block<'a, T: ToDoc + Clone>(d: &'a Delim<T>) -> RcDoc<'a> {
     enclose_space("{", delim(d, ";"), "}")
 }
@@ -330,6 +326,7 @@ impl ToDoc for PrimFunction {
             PrimFunction::ArraySlice => str("\"arraySlice\""),
             PrimFunction::ArrayConcat => str("\"arrayConcat\""),
             PrimFunction::ArraySort => str("\"arraySort\""),
+            PrimFunction::ClockMicros => str("\"clockMicros\""),
             PrimFunction::IntoSymbol => str("\"intoSymbol\""),
             PrimFunction::WriteFile => str("\"writeFile\""),
             PrimFunction::RustDebugText => str("\"rustDebugText\""),
@@ -361,9 +358,9 @@ impl ToDoc for Value {
             Value::Char(c) => RcDoc::text(format!("{:?}", c)),
             Value::Text(t) => RcDoc::text(format!("{:?}", t.to_string())),
             Value::Blob(_) => unrendered("a blob"),
-            Value::Array(Mut::Const, vs) => enclose("[", vector(vs, ","), "]"),
-            Value::Array(Mut::Var, vs) => enclose("[var ", vector(vs, ","), "]"),
-            Value::Tuple(vs) => vector_tuple(vs),
+            Value::Array(Mut::Const, vs) => enclose("[", strict_concat(vs.iter().map(|x| x.doc()), ","), "]"),
+            Value::Array(Mut::Var, vs) => enclose("[var ", strict_concat(vs.iter().map(|x| x.doc()), ","), "]"),
+            Value::Tuple(vs) => enclose("(", strict_concat(vs.iter().map(|x| x.doc()), ","), ")"),
             Value::Object(fs) => enclose("{", object(fs), "}"),
             Value::Option(v) => str("?").append(v.doc()),
             Value::Variant(n, v) => {
