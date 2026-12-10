@@ -88,13 +88,37 @@ const jit_compile = (ptr, len) => {
   }
 };
 
-const wasi = new WASI({ version: "preview1", args: ["fumola-mono", ...args], env, preopens: { ".": "." }, returnOnExit: true });
+// The system interface: node's own (node:wasi), or (MONO_DYN_WASI=shim) a JS one with the program's files in memory,
+// as a page has no file system (the files read here, once, by path: every -i file and the --edit file)
+let wasi, code;
 const runtime = new WebAssembly.Module(readFileSync(wasmPath));
-rt = new WebAssembly.Instance(runtime, {
-  wasi_snapshot_preview1: wasi.wasiImport,
-  jitbodies: { jit_run: dispatcher.exports.jit_run, jit_compile },
-});
-const code = wasi.start(rt);
+if (env.MONO_DYN_WASI === "shim") {
+  const shim = await import("@bjorn3/browser_wasi_shim");
+  const root = new Map();
+  const files = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "-i") { for (let j = i + 1; j < args.length && args[j] !== "--edit"; j++) files.push(args[j]); }
+    if (args[i] === "--edit") files.push(args[i + 1]);
+  }
+  for (const path of files) {
+    const parts = path.split("/").filter((x) => x && x !== ".");
+    let dir = root;
+    for (const p of parts.slice(0, -1)) {
+      if (!dir.has(p)) dir.set(p, new shim.Directory(new Map()));
+      dir = dir.get(p).contents;
+    }
+    dir.set(parts[parts.length - 1], new shim.File(readFileSync(path)));
+  }
+  const out = (w) => shim.ConsoleStdout.lineBuffered((line) => w.write(line + "\n"));
+  const fds = [new shim.OpenFile(new shim.File(new Uint8Array())), out(process.stdout), out(process.stderr), new shim.PreopenDirectory(".", root)];
+  wasi = new shim.WASI(["fumola-mono", ...args], Object.entries(env).map(([k, v]) => `${k}=${v}`), fds);
+  rt = new WebAssembly.Instance(runtime, { wasi_snapshot_preview1: wasi.wasiImport, jitbodies: { jit_run: dispatcher.exports.jit_run, jit_compile } });
+  code = wasi.start(rt);
+} else {
+  wasi = new WASI({ version: "preview1", args: ["fumola-mono", ...args], env, preopens: { ".": "." }, returnOnExit: true });
+  rt = new WebAssembly.Instance(runtime, { wasi_snapshot_preview1: wasi.wasiImport, jitbodies: { jit_run: dispatcher.exports.jit_run, jit_compile } });
+  code = wasi.start(rt);
+}
 if (env.FUMOLA_MONO_DYN_VERBOSE) stderr.write(`mono-dyn: ${compiled} bodies linked, ${failed} not\n`);
 // let the worker's output drain, then end with the program's code
 process.exitCode = code ?? 0;

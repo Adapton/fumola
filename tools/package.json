@@ -4,6 +4,7 @@
   "description": "Node tools for Fumola's experiments: tools/mono-dyn.mjs links compiled bodies to the runtime as Wasm (^ticket(1007))",
   "type": "module",
   "dependencies": {
-    "wabt": "1.0.36"
+    "wabt": "1.0.36",
+    "@bjorn3/browser_wasi_shim": "0.4.2"
   }
 }
