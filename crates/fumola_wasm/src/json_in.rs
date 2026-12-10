@@ -56,7 +56,7 @@ pub fn value_of_json(j: &serde_json::Value) -> Result<Value_, String> {
         }
         J::String(s) => Value::Text(Text::new(s.clone())),
         J::Array(items) => {
-            let mut out = Vector::new();
+            let mut out = fumola_semantics::arr::Arr::new();
             for item in items {
                 out.push_back(value_of_json(item)?);
             }

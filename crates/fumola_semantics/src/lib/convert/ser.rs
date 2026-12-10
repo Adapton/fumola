@@ -292,7 +292,7 @@ impl serde::ser::SerializeSeq for SerializeVec {
 
     fn end(self) -> Result<Value> {
         //Ok(Value::Array(Mut::Var, self.vec)) // Mutable by default
-        Ok(Value::Array(Mut::Const, self.vec)) // Immutable by default
+        Ok(Value::Array(Mut::Const, self.vec.into_iter().collect())) // Immutable by default
     }
 }
 
@@ -309,7 +309,7 @@ impl serde::ser::SerializeTuple for SerializeTuple {
     }
 
     fn end(self) -> Result<Value> {
-        Ok(Value::Tuple(self.vec)) // Mutable by default
+        Ok(Value::Tuple(self.vec.into_iter().collect())) // Mutable by default
     }
 }
 
@@ -344,7 +344,7 @@ impl serde::ser::SerializeTupleVariant for SerializeTupleVariant {
     fn end(self) -> Result<Value> {
         Ok(Value::Variant(
             self.name.to_id(),
-            Some(Value::Tuple(self.vec).share()),
+            Some(Value::Tuple(self.vec.into_iter().collect()).share()),
         ))
     }
 }

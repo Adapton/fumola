@@ -2,7 +2,8 @@ name: Rust + Fumola Tests
 
 on:
   push:
-    branches: [ "main" ]
+    # (^ticket(1007)) also the stacked branches that bring the Wasm compiler to main, one PR each
+    branches: [ "main", "pr/**" ]
   pull_request:
     branches: [ "main" ]
 

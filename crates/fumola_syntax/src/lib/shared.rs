@@ -45,6 +45,24 @@ impl<T: Clone> Shared<T> {
     pub fn as_ref<'a>(&'a self) -> &'a T {
         self.rc.deref()
     }
+    /// The value, mutably, when this is its only reference (for a compiler's in-place update of a value no one
+    /// else can see); `None` when it is shared.
+    pub fn get_mut(this: &mut Self) -> Option<&mut T> {
+        Rc::get_mut(&mut this.rc)
+    }
+    /// The value's address, for a compiled run that borrows it while something else keeps it alive (^ticket(1005),
+    /// direct handles); `clone_from_ptr` makes a reference of its own from it again.
+    pub fn as_ptr(this: &Self) -> *const T {
+        Rc::as_ptr(&this.rc)
+    }
+    /// A new reference to the value at `p`, which `as_ptr` gave and which is still alive.
+    ///
+    /// # Safety
+    /// `p` must come from `as_ptr` on a value that some other reference still keeps alive.
+    pub unsafe fn clone_from_ptr(p: *const T) -> Shared<T> {
+        Rc::increment_strong_count(p);
+        Shared { rc: Rc::from_raw(p) }
+    }
 }
 
 impl<T> Deref for Shared<T> {

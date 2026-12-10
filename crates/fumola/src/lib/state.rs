@@ -220,6 +220,33 @@ impl State {
             .get(&path)
             .map(|x| x.clone());
         if let Some(ModuleFileState::Defined(old)) = old {
+            // (^ticket(1007)) defined again after an edit: the module's own imports resolve against its own directory, as
+            // they did when it was first imported (vm_def's import sets active_path so); left as it was, a relative
+            // import ("../../collections/levelTree") resolved against the root and was not found
+            let saved_path = std::mem::replace(
+                &mut self.semantic_state.defs().active_path,
+                Some(fumola_semantics::module_path::parent(&path.local_path)),
+            );
+            let r = self.define_again(path, init, old);
+            self.semantic_state.defs().active_path = saved_path;
+            r?;
+        } else {
+            self.semantic_state
+                .module_files
+                .map
+                .insert(path.clone(), ModuleFileState::Init(init));
+        };
+        Ok(())
+    }
+
+    /// A module defined again, in place, in the context it was defined in (set_module's second definition of a path)
+    fn define_again(
+        &mut self,
+        path: ModulePath,
+        init: fumola_semantics::vm_types::ModuleFileInit,
+        old: fumola_semantics::vm_types::ModuleFile,
+    ) -> Result<(), crate::Error> {
+        {
             let (saved, ctxid, old_ctx) = self
                 .semantic_state
                 .defs()
@@ -247,12 +274,7 @@ impl State {
             self.semantic_state
                 .defs()
                 .releave_context(saved, &ctxid, &old_ctx)?;
-        } else {
-            self.semantic_state
-                .module_files
-                .map
-                .insert(path.clone(), ModuleFileState::Init(init));
-        };
+        }
         Ok(())
     }
 }

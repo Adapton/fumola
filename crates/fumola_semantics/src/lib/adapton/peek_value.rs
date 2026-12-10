@@ -8,7 +8,7 @@ use crate::adapton::graphical::{
 use crate::adapton::simple::{Cell, ThunkCell};
 use crate::adapton::{MetaTime, Space, Time};
 use crate::{Value, Value_, value::ThunkBody};
-use im_rc::{Vector, vector};
+use im_rc::Vector;
 
 pub trait PeekValue {
     fn into_value_(self) -> Value_;
@@ -69,13 +69,13 @@ impl PeekValue for NodeInfo {
 
 impl<X: PeekValue, Y: PeekValue> PeekValue for (X, Y) {
     fn into_value_(self) -> Value_ {
-        Value::Tuple(vector!(self.0.into_value_(), self.1.into_value_())).share()
+        Value::Tuple(crate::tup!(self.0.into_value_(), self.1.into_value_())).share()
     }
 }
 
 impl<X: PeekValue, Y: PeekValue, Z: PeekValue> PeekValue for (X, Y, Z) {
     fn into_value_(self) -> Value_ {
-        Value::Tuple(vector!(
+        Value::Tuple(crate::tup!(
             self.0.into_value_(),
             self.1.into_value_(),
             self.2.into_value_()
@@ -137,7 +137,7 @@ impl PeekValue for Action {
         match self {
             Action::Force(closed_exp, v) => variant(
                 "force_",
-                Value::Tuple(vector![Value::Thunk(closed_exp).share(), v]).share(),
+                Value::Tuple(crate::tup![Value::Thunk(closed_exp).share(), v]).share(),
             ),
             Action::ForceBegin(closed_exp) => {
                 variant("forceBegin", Value::Thunk(closed_exp).share())

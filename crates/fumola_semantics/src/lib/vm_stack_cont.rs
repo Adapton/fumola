@@ -305,7 +305,7 @@ fn nonempty_stack_cont<A: Active>(active: &mut A, v: Value_) -> Result<Step, Int
             done.push_back(v);
             match rest.pop_front() {
                 None => {
-                    *active.cont() = cont_value(Value::Tuple(done));
+                    *active.cont() = cont_value(Value::Tuple(done.into_iter().collect()));
                     Ok(Step {})
                 }
                 Some(next) => exp_conts(active, Tuple(done, rest), &next),
@@ -316,10 +316,10 @@ fn nonempty_stack_cont<A: Active>(active: &mut A, v: Value_) -> Result<Step, Int
             match rest.pop_front() {
                 None => {
                     if let Mut::Const = mut_ {
-                        *active.cont() = cont_value(Value::Array(mut_, done));
+                        *active.cont() = cont_value(Value::Array(mut_, done.into_iter().collect()));
                         Ok(Step {})
                     } else {
-                        let arr = Value::Array(mut_, done);
+                        let arr = Value::Array(mut_, done.into_iter().collect());
                         let ptr = active.alloc(arr.share());
                         *active.cont() = cont_value(Value::Pointer(ptr));
                         Ok(Step {})
@@ -450,7 +450,7 @@ fn nonempty_stack_cont<A: Active>(active: &mut A, v: Value_) -> Result<Step, Int
                     let array = array
                         .into_iter()
                         .map(|(v1, v2)| {
-                            Value::Tuple(Vector::from(vec![v1.clone(), v2.clone()])).share()
+                            Value::Tuple(crate::tup![v1.clone(), v2.clone()]).share()
                         })
                         .collect();
                     let position = active.store().alloc_array_iter_position().local;
@@ -950,7 +950,15 @@ fn call_function<A: Active>(
         cf.0.content
             .name
             .fast_clone()
-            .map(|f| active.env().insert(f.0.id(), value));
+            .map(|f| active.env().insert(f.0.id(), value.fast_clone()));
+        // (^ticket(1004), M4) compiled, if a compiler installed for the thread has it: its value, with no frame
+        let env_ = active.env().fast_clone();
+        if let Some(r) = crate::vm_jit::try_call(active, &value, cf, &env_) {
+            *active.env() = env_saved;
+            *active.cont_source() = source;
+            *active.cont() = Cont::Value_(r?);
+            return Ok(Step {});
+        }
         *active.cont() = Cont::Exp_(cf.0.content.exp.fast_clone(), Vector::new());
         let context = active.defs().active_ctx.clone();
         active.defs().active_ctx = cf.0.ctx.clone();
@@ -1078,6 +1086,11 @@ fn enter_thunk_body<A: Active>(
         cont_prim_type: None,
         source: fumola_syntax::ast::Source::Evaluation,
     });
+    // (^ticket(1004), M4) compiled, if a compiler installed for the thread has it; the frame above completes the force
+    if let Some(r) = crate::vm_jit::try_run(active, &thunk_body.ctx, &thunk_body.env, &thunk_body.content, None) {
+        *active.cont() = Cont::Value_(r?);
+        return Ok(Step {});
+    }
     *active.env() = thunk_body.env;
     *active.ctx_id() = thunk_body.ctx;
     exp_step(active, thunk_body.content)

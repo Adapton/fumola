@@ -4,6 +4,9 @@ use std::rc::Rc;
 use std::slice::Iter;
 
 use crate::Interruption;
+pub use crate::arr::Arr;
+/// A tuple's fields, held inside the value: up to four with no allocation of their own (^ticket(1005)).
+pub type Tup = smallvec::SmallVec<[Value_; 4]>;
 use crate::adapton::{Pointer as AdaptonPointer, Space as AdaptonSpace, Time as AdaptonTime};
 use crate::dynamic::Dynamic;
 use crate::vm_types::LocalPointer;
@@ -164,8 +167,8 @@ pub enum Value {
     Char(char),
     Text(Text),
     Blob(Vec<u8>),
-    Array(Mut, Vector<Value_>),
-    Tuple(Vector<Value_>),
+    Array(Mut, Arr),
+    Tuple(Tup),
     Object(HashMap<Id, FieldValue>),
     Option(Value_),
     Variant(Id, Option<Value_>),
@@ -239,19 +242,19 @@ pub struct ActorMethod {
 
 #[derive(Clone, Debug, Serialize, Deserialize, Hash, PartialEq, Eq)]
 pub struct ArrayIteratorFunc {
-    pub array: Vector<Value_>,
+    pub array: Arr,
     pub position: LocalPointer,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Hash, PartialEq, Eq)]
 pub struct ArrayIterator {
-    pub array: Vector<Value_>,
+    pub array: Arr,
     pub position: LocalPointer,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Hash, PartialEq, Eq)]
 pub struct ArrayIteratorNextFunc {
-    pub array: Vector<Value_>,
+    pub array: Arr,
     pub position: LocalPointer,
 }
 
@@ -523,7 +526,7 @@ impl Value {
         }
     }
 
-    pub fn into_tuple_or<E>(&self, err: E) -> Result<Vector<Value_>, E> {
+    pub fn into_tuple_or<E>(&self, err: E) -> Result<Tup, E> {
         match self {
             Value::Tuple(vs) => Ok(vs.clone()),
             _ => Err(err),
