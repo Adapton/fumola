@@ -88,11 +88,13 @@ const jit_compile = (ptr, len) => {
   }
 };
 
-// The system interface: node's own (node:wasi), or (MONO_DYN_WASI=shim) a JS one with the program's files in memory,
+// The system interface: a JS one (the default) with the program's files in memory,
 // as a page has no file system (the files read here, once, by path: every -i file and the --edit file)
 let wasi, code;
 const runtime = new WebAssembly.Module(readFileSync(wasmPath));
-if (env.MONO_DYN_WASI === "shim") {
+// (node's own, node:wasi, segfaulted once a few module files had been opened: run 48599xxxxxx's diagnosis; the shim is
+// the default, as a page would use it too; MONO_DYN_WASI=node for node's)
+if (env.MONO_DYN_WASI !== "node") {
   const shim = await import("@bjorn3/browser_wasi_shim");
   const root = new Map();
   const files = [];

@@ -53,16 +53,11 @@ jobs:
           ls -la $W
           echo "ulimit -s: $(ulimit -s)"
           set +e
-          echo "=== the trivial program with the first k modules, node:wasi, worker 64 MB"
-          k=0; for f in $MODS; do k=$((k+1)); FIRST=$(echo "$MODS" | head -$k)
-            MONO_DYN_STACK_MB=64 FUMOLA_JIT=0 timeout 120 node tools/mono-dyn.mjs $W --log-warn eval "1 + 2" -i $FIRST > /tmp/o.txt 2>&1; echo "k=$k exit $? $(basename $f)"
-          done
-          for v in 0 1; do for rep in 1 2 3; do
-            echo "=== the example, the JS shim, FUMOLA_JIT=$v, worker 64 MB, try $rep"
-            MONO_DYN_WASI=shim MONO_DYN_STACK_MB=64 FUMOLA_JIT=$v FUMOLA_MONO_DYN=1 FUMOLA_MONO_DYN_VERBOSE=1 timeout 600 node tools/mono-dyn.mjs $W --log-warn eval "$P" -i $MODS 2>&1 | grep -v "ExperimentalWarning\|trace-warnings" | tail -3; echo "exit ${PIPESTATUS[0]}"
-          done; done
-          echo "=== the example with the edit, the JS shim, linked"
-          MONO_DYN_WASI=shim MONO_DYN_STACK_MB=64 FUMOLA_JIT=1 FUMOLA_MONO_DYN=1 FUMOLA_MONO_DYN_VERBOSE=1 timeout 600 node tools/mono-dyn.mjs $W --log-warn eval "$P" -i $MODS --edit fumola/examples/mergeSort/mergeSort.fumola "generateSceneFullDemand(10, 23, null)" "generateSceneFullDemand(10, 24, null)" 2>&1 | grep -v "ExperimentalWarning\|trace-warnings" | tail -6; echo "exit ${PIPESTATUS[0]}"
+          echo "=== the example with the edit, the JS shim, linked: the whole output"
+          MONO_DYN_STACK_MB=64 FUMOLA_JIT=1 FUMOLA_MONO_DYN=1 FUMOLA_MONO_DYN_VERBOSE=1 timeout 600 node tools/mono-dyn.mjs $W --log-warn eval "$P" -i $MODS --edit fumola/examples/mergeSort/mergeSort.fumola "generateSceneFullDemand(10, 23, null)" "generateSceneFullDemand(10, 24, null)" 2>&1 | grep -v "ExperimentalWarning\|trace-warnings" | head -30; echo "exit ${PIPESTATUS[0]}"
+          echo "=== the example with the edit, the JS shim, interpreted: the whole output"
+          MONO_DYN_STACK_MB=64 FUMOLA_JIT=0 timeout 600 node tools/mono-dyn.mjs $W --log-warn eval "$P" -i $MODS --edit fumola/examples/mergeSort/mergeSort.fumola "generateSceneFullDemand(10, 23, null)" "generateSceneFullDemand(10, 24, null)" 2>&1 | grep -v "ExperimentalWarning\|trace-warnings" | head -30; echo "exit ${PIPESTATUS[0]}"
+          echo "=== the same edit, natively (fumola-mono's --edit is the monolith's; the native hybrid has none): skipped"
           echo "=== 3. the example under wasmtime, interpreted"
           curl -sSL https://github.com/bytecodealliance/wasmtime/releases/download/v25.0.3/wasmtime-v25.0.3-x86_64-linux.tar.xz | tar xJ
           for ss in 8000 60000 524288; do
