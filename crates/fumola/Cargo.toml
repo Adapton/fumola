@@ -3,6 +3,8 @@ name = "fumola"
 version = "0.0.29"
 authors = ["Matthew Hammer", "Ryan Vandersmith"]
 edition = "2021"
+# (fumola-eval, the interpreter that also builds for wasm32-wasip1, is the second binary; `cargo run` means fumola)
+default-run = "fumola"
 license = "Apache-2.0"
 description = "Fumola Programming Language"
 readme = "README.md"
