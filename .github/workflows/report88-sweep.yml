@@ -54,7 +54,7 @@ jobs:
           SHAPE=${{ matrix.shape }} CMP=${{ matrix.cmp }} STICKY=7 python3 tools/cmp-sweep.py inductive 200 4 at:3,77 > smoke.fumola
           for j in 0 1; do
             FUMOLA_JIT=$j target/release/fumola-mixed --log-warn eval "$(cat smoke.fumola)" -i $(find fumola -name '*.fumola' | sort) | tail -2 | tee smoke-$j.txt
-            grep -q '"chunks' smoke-$j.txt && ! grep -q WRONG smoke-$j.txt
+            grep -q ' chunks [0-9]' smoke-$j.txt && ! grep -q WRONG smoke-$j.txt
           done
       - name: The sweep
         env:
