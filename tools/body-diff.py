@@ -8,10 +8,14 @@ def bodies(t):
 old, new = bodies(first), bodies(after)
 print(f"{len(old)} bodies linked in the first run, {len(new)} after the edit")
 for h, w in new.items():
-    name = (re.search(r"\(func \$(\S+)", w) or [None, "?"])[1]
+    name = (re.search(r";; source (.*)", w) or [None, "?"])[1]
     best = max(old.items(), key=lambda kv: difflib.SequenceMatcher(None, kv[1], w, autojunk=False).quick_ratio(), default=None)
     print(f"\n=== {h} ({name}, {len(w)} chars)")
     if not best:
         continue
+    same_src = [k for k, v in old.items() if v.splitlines()[0] == w.splitlines()[0]]
+    print(f"first run, same source: {same_src or 'none'}")
+    if same_src:
+        best = (same_src[0], old[same_src[0]])
     d = list(difflib.unified_diff(best[1].splitlines(), w.splitlines(), f"before {best[0]}", f"after {h}", n=1, lineterm=""))
     print("\n".join(d[:40]) + (f"\n... {len(d) - 40} more diff lines" if len(d) > 40 else ""))

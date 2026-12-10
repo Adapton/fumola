@@ -60,6 +60,8 @@ jobs:
             --log-warn eval "$P" -i $MODS --edit fumola/examples/mergeSort/mergeSort.fumola "chunkedSort(10, 1000, 6, null)" "chunkedSort(10, 1001, 6, null)" > bodies.txt 2>&1 || true
           python3 tools/body-diff.py bodies.txt
       - name: The edits, linked against interpreted, rounds interleaved
+        # (the bench takes ~40 min: on a dispatch only; a push runs the smoke test and the body diff)
+        if: github.event_name == 'workflow_dispatch'
         run: |
           set -o pipefail
           lscpu | grep -E 'Model name|^CPU\(s\)' || true

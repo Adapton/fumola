@@ -101,7 +101,7 @@ impl Mono {
                 self.cache.borrow_mut().insert(k, Entry::Refused(body.clone()));
                 None
             }
-            Ok(b) => match self.find(&b.wat) {
+            Ok(b) => match self.find(&b.wat, &body.1) {
                 None => {
                     self.missing.set(self.missing.get() + 1);
                     self.cache.borrow_mut().insert(k, Entry::Refused(body.clone()));
@@ -121,7 +121,7 @@ impl Mono {
     }
 
     /// a body's id: in the manifest, else (dynamic linking) one linked before with the same text, else linked now
-    fn find(&self, wat: &str) -> Option<i32> {
+    fn find(&self, wat: &str, src: &dyn std::fmt::Debug) -> Option<i32> {
         let h = wat_hash(wat);
         if let Some(&id) = self.manifest.get(&h) {
             return Some(id);
@@ -143,7 +143,7 @@ impl Mono {
         self.linked.set(self.linked.get() + 1);
         // FUMOLA_MONO_SHOW=1: each body linked, its whole text, so a run before an edit and one after can be diffed
         if std::env::var("FUMOLA_MONO_SHOW").is_ok() {
-            eprintln!("BODY {:016x} BEGIN\n{}\nBODY {:016x} END", h, wat, h);
+            eprintln!("BODY {:016x} BEGIN\n;; source {:?}\n{}\nBODY {:016x} END", h, src, wat, h);
         }
         self.by_hash.borrow_mut().insert(h, id);
         Some(id)
