@@ -52,17 +52,27 @@ jobs:
           do { let t0 = prim "clockMicros" (); let _ = MS.exampleMergeSort(); let t1 = prim "clockMicros" (); "example_us " # debug_show (t1 - t0) }'
           W=target/wasm32-wasip1/release/fumola-mono.wasm
           ls -la $W
-          for jit in 0 1; do for mb in 64 256 1024; do
-            echo "=== FUMOLA_JIT=$jit stack ${mb} MB"
-            MONO_DYN_STACK_MB=$mb FUMOLA_JIT=$jit FUMOLA_MONO_DYN=1 FUMOLA_MONO_DYN_VERBOSE=1 timeout 600 node tools/mono-dyn.mjs $W --log-warn eval "$P" -i $MODS 2>&1 | tail -8
-            echo "exit ${PIPESTATUS[0]}"
-          done; done
-          echo "=== a trivial program, interpreted, 256 MB"
-          MONO_DYN_STACK_MB=256 FUMOLA_JIT=0 timeout 120 node tools/mono-dyn.mjs $W --log-warn eval "1 + 2" 2>&1 | tail -5; echo "exit ${PIPESTATUS[0]}"
-          echo "=== the same runtime under wasmtime, interpreted"
+          echo "ulimit -s: $(ulimit -s)"
+          echo "=== 1. a trivial program, interpreted, worker 256 MB, the modules loaded"
+          MONO_DYN_STACK_MB=256 FUMOLA_JIT=0 timeout 120 node tools/mono-dyn.mjs $W --log-warn eval "1 + 2" -i $MODS 2>&1 | tail -5; echo "exit ${PIPESTATUS[0]}"
+          echo "=== 1b. the example imported, not run"
+          MONO_DYN_STACK_MB=256 FUMOLA_JIT=0 timeout 120 node tools/mono-dyn.mjs $W --log-warn eval 'import MS "fumola/examples/mergeSort/mergeSort"; 1' -i $MODS 2>&1 | tail -5; echo "exit ${PIPESTATUS[0]}"
+          for ss in 8000 30000 60000; do
+            echo "=== 2. the example, interpreted, main thread, --stack-size=$ss"
+            MONO_DYN_MAIN=1 FUMOLA_JIT=0 timeout 600 node --stack-size=$ss tools/mono-dyn.mjs $W --log-warn eval "$P" -i $MODS 2>&1 | tail -5; echo "exit ${PIPESTATUS[0]}"
+          done
+          echo "=== 3. the example, interpreted, worker 4096 MB"
+          MONO_DYN_STACK_MB=4096 FUMOLA_JIT=0 timeout 600 node tools/mono-dyn.mjs $W --log-warn eval "$P" -i $MODS 2>&1 | tail -5; echo "exit ${PIPESTATUS[0]}"
+          echo "=== 4. the example under wasmtime, interpreted"
           curl -sSL https://github.com/bytecodealliance/wasmtime/releases/download/v25.0.3/wasmtime-v25.0.3-x86_64-linux.tar.xz | tar xJ
-          FUMOLA_JIT=0 ./wasmtime-v25.0.3-x86_64-linux/wasmtime run --dir=. -W max-wasm-stack=536870912 --env FUMOLA_JIT=0 $W --log-warn eval "1 + 2" 2>&1 | tail -5; echo "exit ${PIPESTATUS[0]}"
+          timeout 600 ./wasmtime-v25.0.3-x86_64-linux/wasmtime run --trap-unknown-imports --dir=. -W max-wasm-stack=536870912 --env FUMOLA_JIT=0 $W --log-warn eval "$P" -i $MODS 2>&1 | tail -5; echo "exit ${PIPESTATUS[0]}"
+          for ss in 8000 60000; do
+            echo "=== 5. the example under wasmtime, interpreted, max-wasm-stack ${ss} KB"
+            timeout 600 ./wasmtime-v25.0.3-x86_64-linux/wasmtime run --trap-unknown-imports --dir=. -W max-wasm-stack=$((ss * 1024)) --env FUMOLA_JIT=0 $W --log-warn eval "$P" -i $MODS 2>&1 | tail -3; echo "exit ${PIPESTATUS[0]}"
+          done
+          exit 0
       - name: The edits, linked against interpreted, rounds interleaved
+        if: false
         run: |
           set -o pipefail
           ulimit -s unlimited

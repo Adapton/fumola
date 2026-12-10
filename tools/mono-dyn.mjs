@@ -14,11 +14,16 @@ import { WASI } from "node:wasi";
 import { argv, env, exit, stderr } from "node:process";
 import { Worker, isMainThread, workerData } from "node:worker_threads";
 import wabtInit from "wabt";
+let workerArgs = null;
 
 // The runtime recurses deeply, and compiled Wasm runs on the thread's own stack. A main thread told by --stack-size
 // that it has more stack than the OS gave it segfaults; a worker gets the stack it asks for (MONO_DYN_STACK_MB), as a
 // page would run this in a worker too.
-if (isMainThread) {
+if (isMainThread && env.MONO_DYN_MAIN) {
+  // (diagnosis) on the main thread, with whatever stack node was given (--stack-size)
+  workerArgs = argv.slice(2);
+  await main();
+} else if (isMainThread) {
   const w = new Worker(new URL(import.meta.url), {
     workerData: { args: argv.slice(2) }, env,
     resourceLimits: { stackSizeMb: Number(env.MONO_DYN_STACK_MB || 1024) },
@@ -29,7 +34,7 @@ if (isMainThread) {
   await main();
 }
 async function main() {
-const [wasmPath, ...args] = workerData.args;
+const [wasmPath, ...args] = workerArgs || workerData.args;
 if (!wasmPath) {
   stderr.write("usage: node tools/mono-dyn.mjs <fumola-mono.wasm> eval <program> -i <files...>\n");
   exit(2);
