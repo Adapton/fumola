@@ -1,0 +1,9 @@
+{
+  "name": "fumola-tools",
+  "private": true,
+  "description": "Node tools for Fumola's experiments: tools/mono-dyn.mjs links compiled bodies to the runtime as Wasm (^ticket(1007))",
+  "type": "module",
+  "dependencies": {
+    "wabt": "1.0.36"
+  }
+}
