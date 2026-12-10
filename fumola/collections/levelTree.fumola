@@ -1031,6 +1031,72 @@ module {
     }
   };
 
+  /// (^ticket(1008), ^report(88): the merge function's cost as an axis) the chunked sort with a comparator written in
+  /// Fumola, `le(a, b)` when a may come before b: inside each chunk a merge sort in Fumola by `le` (Rust's arraySort
+  /// orders values by their built-in order only, and calls nothing back), and every merge above the chunks by `le`.
+  /// Ties keep the stable merge's order (arraySort breaks them by symbol). Inductive naming only, as the bench uses.
+  func sortByLe<X>(a : [(X, Symbol)], le : (X, X) -> Bool) : [(X, Symbol)] {
+    if (a.size() <= 1) a else {
+      let (l, r) = prim "arraySplitAt" (a, a.size() / 2);
+      mergeByLe(sortByLe(l, le), sortByLe(r, le), 0, 0, [], le)
+    }
+  };
+  func mergeByLe<X>(l : [(X, Symbol)], r : [(X, Symbol)], i : Nat, j : Nat, acc : [(X, Symbol)], le : (X, X) -> Bool) : [(X, Symbol)] {
+    if (i >= l.size()) prim "arrayConcat" (acc, prim "arraySlice" (r, j, r.size()))
+    else if (j >= r.size()) prim "arrayConcat" (acc, prim "arraySlice" (l, i, l.size()))
+    else if (le(l[i].0, r[j].0)) mergeByLe(l, r, i + 1, j, prim "arrayPushBack" (acc, l[i]), le)
+    else mergeByLe(l, r, i, j + 1, prim "arrayPushBack" (acc, r[j]), le)
+  };
+  func leafSortedBy<X>(name : Symbol, elems : [(Symbol, X)], nil : ChunkList_<X>, le : (X, X) -> Bool) : ChunkList<X> {
+    force(`chunkSort(name) := thunk {
+      Counters.add(`chunkElements, elems.size());
+      Counters.inc(`chunks);
+      ?{ chunk = sortByLe(chunkKeyed(elems, 0, []), le); name; next = nil }
+    })
+  };
+  func chunkMergeBy<X>(xc : ChunkList<X>, i : Nat, yc : ChunkList<X>, j : Nat, acc : [(X, Symbol)],
+                       k : Nat, nil : ChunkList_<X>, le : (X, X) -> Bool) : ChunkList<X> {
+    switch (xc, yc) {
+      case (null, null) {
+        if (acc.size() == 0) null else { Counters.add(`chunkMerged, acc.size()); ?{ chunk = acc; name = acc[0].1; next = nil } }
+      };
+      case _ {
+        let takeX = switch (xc, yc) {
+          case (?_, null) true;
+          case (null, ?_) false;
+          case (?x, ?y) le(x.chunk[i].0, y.chunk[j].0);
+          case _ true;
+        };
+        let e = if takeX (xc!).chunk[i] else (yc!).chunk[j];
+        if (acc.size() > 0 and chunkBoundary(e.1, k)) {
+          Counters.add(`chunkMerged, acc.size());
+          ?{ chunk = acc;
+             name = acc[0].1;
+             next = e.1 := thunk { chunkMergeBy(xc, i, yc, j, [], k, nil, le) } }
+        } else {
+          if takeX {
+            let (xc2, i2) = chunkAdvance(xc!, i);
+            chunkMergeBy(xc2, i2, yc, j, prim "arrayPushBack" (acc, e), k, nil, le)
+          } else {
+            let (yc2, j2) = chunkAdvance(yc!, j);
+            chunkMergeBy(xc, i, yc2, j2, prim "arrayPushBack" (acc, e), k, nil, le)
+          }
+        }
+      };
+    }
+  };
+  public func chunkTreeSortBy_<X>(t : ?SeqTree_<[(Symbol, X)]>, k : Nat, le : (X, X) -> Bool) : ChunkList_<X> {
+    let nil = `(nilChunks) := thunk { null };
+    if (t == null) { return nil };
+    let leaf = func(name : Symbol, elems : [(Symbol, X)]) : ChunkList<X> { leafSortedBy(name, elems, nil, le) };
+    `result := thunk {
+      reduce_(t!, null, leaf,
+        func(symbol : Symbol, xs : ChunkList<X>, ys : ChunkList<X>) : ChunkList<X> {
+          do within space (`cmerge(symbol)) { chunkMergeBy(xs, 0, ys, 0, [], k, nil, le) }
+        })
+    }
+  };
+
   /// mergeSort over chunk streams (^ticket(996), the second half): leaf chunks below level `k` sorted in one step, as in
   /// `chunkedMergeSort_`, and every merge above them a chunk at a time, inductive or cartesian as the strategy cell says.
   public func chunkStreamSort_<X>(t : ?SeqTree_<X>, k : Nat) : ChunkList_<X> {

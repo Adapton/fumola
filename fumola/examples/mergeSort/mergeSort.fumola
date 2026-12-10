@@ -524,6 +524,51 @@ module {
         let _ = force out_;
         Seq.chunkStreamCells(force (force sorted_), 0)
     };
+    // (^ticket(1008), ^report(88): the merge function's cost as an axis) the chunked sort of elements made from the input's
+    // values by `mk`, ordered by a comparator written here, `le`: Seq.chunkTreeSortBy_ sorts each chunk and merges by it
+    public func chunkedSortWith<X>(seed : Nat, size : Nat, k : Nat, removed : ?Nat, mk : Nat -> X, le : (X, X) -> Bool) : Nat {
+        Seq.setStickyLevel(k + 3);
+        let raw = R.generateRandomInput(seed, size);
+        let keyed = mapValues(Seq.stickyInput(raw), 0, [], mk);
+        let chunks = Seq.chunkInput(keyed, k);
+        let head = do within space `byInput { `byHead := List.fromIter(chunks.vals()) };
+        switch removed { case (?r) { Seq.chunkRemove(head, Seq.stickySymbol(raw[r].0)) }; case null {} };
+        let tree_ = `ByTree := thunk { do within space `byTree { Seq.fromList(@(head)) } };
+        let sorted_ = `BySorted := thunk { do within space `byMergeSort { Seq.chunkTreeSortBy_(force tree_, k, le) } };
+        let out_ = `ByOutput := thunk { do within space `byOutputTree { Seq.chunkStreamTree(force (force sorted_)) } };
+        let _ = force out_;
+        Seq.chunkStreamCells(force (force sorted_), 0)
+    };
+    func mapValues<X>(a : [(Symbol, Nat)], i : Nat, acc : [(Symbol, X)], mk : Nat -> X) : [(Symbol, X)] {
+        if (i >= a.size()) acc else mapValues(a, i + 1, prim "arrayPushBack" (acc, (a[i].0, mk(a[i].1))), mk)
+    };
+    // the comparators, cheapest to dearest, each a real thing to sort by
+    public func natOf(v : Nat) : Nat { v };
+    public func natLe(a : Nat, b : Nat) : Bool { a <= b };
+    // records (priority, deadline, id), compared field by field
+    public func recordOf(v : Nat) : (Nat, Nat, Nat) { (v % 7, v % 101, v) };
+    public func recordLe(a : (Nat, Nat, Nat), b : (Nat, Nat, Nat)) : Bool {
+        if (a.0 != b.0) a.0 < b.0 else if (a.1 != b.1) a.1 < b.1 else a.2 <= b.2
+    };
+    // points, by squared distance from (500, 500)
+    public func pointOf(v : Nat) : (Nat, Nat) { (v % 1000, (v / 1000) % 1000) };
+    func dist2(p : (Nat, Nat)) : Nat {
+        let dx = if (p.0 > 500) p.0 - 500 else 500 - p.0;
+        let dy = if (p.1 > 500) p.1 - 500 else 500 - p.1;
+        dx * dx + dy * dy
+    };
+    public func pointLe(a : (Nat, Nat), b : (Nat, Nat)) : Bool { dist2(a) <= dist2(b) };
+    // sequences (words, paths), compared element by element; a shared prefix makes each comparison walk it
+    func seqOf(v : Nat, prefix : Nat, i : Nat, acc : [Nat]) : [Nat] {
+        if (i < prefix) seqOf(v, prefix, i + 1, prim "arrayPushBack" (acc, 7))
+        else prim "arrayPushBack" (prim "arrayPushBack" (prim "arrayPushBack" (prim "arrayPushBack" (acc, v / 1000000000), (v / 1000000) % 1000), (v / 1000) % 1000), v % 1000)
+    };
+    public func seq16Of(v : Nat) : [Nat] { seqOf(v, 12, 0, []) };
+    public func seq128Of(v : Nat) : [Nat] { seqOf(v, 124, 0, []) };
+    public func seqLe(a : [Nat], b : [Nat]) : Bool { seqLeAt(a, b, 0) };
+    func seqLeAt(a : [Nat], b : [Nat], i : Nat) : Bool {
+        if (i >= a.size()) true else if (i >= b.size()) false else if (a[i] != b[i]) a[i] < b[i] else seqLeAt(a, b, i + 1)
+    };
     // the callers an edit changes, one constant each (the size, or the element removed)
     public func chunkedSort1000() : Nat { chunkedSort(10, 1000, 6, null) };
     public func chunkedSort10000() : Nat { chunkedSort(10, 10000, 9, null) };
