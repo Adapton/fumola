@@ -110,6 +110,12 @@ impl MHost {
         if crate::mixed::steps() < 4 {
             return self.enc(v.clone());
         }
+        Self::word_of(v)
+    }
+    /// a value as a word with no reference of its own: a small number or a fixed word as itself, anything else as its
+    /// borrowed address (step 4)
+    #[inline(always)]
+    pub fn word_of(v: &Value_) -> i64 {
         match &**v {
             Value::Nat(n) => {
                 if let Some(k) = n.to_u64() {
@@ -125,6 +131,31 @@ impl MHost {
         }
         // widened before the shift: on wasm32 a usize is 32 bits, and an address past 1 GB lost its top bits
         ((((Shared::as_ptr(v) as usize) as u64) << 2) | 2) as i64
+    }
+    /// Step 5 (rung 3 step 2, arrays in a fixed layout): an array's element read with no slot, no clone and no error
+    /// machinery, small enough for wasm-opt to inline into compiled bodies in the monolith, where it is a few loads.
+    /// None sends the caller to the general path (an index that is not a small number, out of bounds, not an array,
+    /// steps below 5, or profiling on).
+    #[inline(always)]
+    pub fn index_fast(&self, a: i64, i: i64) -> Option<i64> {
+        if i & 1 == 0 || a & 1 == 1 || crate::mixed::steps() < 5 || prof::on() {
+            return None;
+        }
+        match self.val(a) {
+            Value::Array(_, vs) => vs.get((i >> 1) as usize).map(Self::word_of),
+            _ => None,
+        }
+    }
+    /// Step 5: an array's size, as `index_fast`
+    #[inline(always)]
+    pub fn size_fast(&self, a: i64) -> Option<i64> {
+        if a & 1 == 1 || crate::mixed::steps() < 5 || prof::on() {
+            return None;
+        }
+        match self.val(a) {
+            Value::Array(_, vs) if (vs.len() as u64) < SMALL => Some((((vs.len() as u64) << 1) | 1) as i64),
+            _ => None,
+        }
     }
     /// whether a word is a borrowed address
     pub fn is_ptr(w: i64) -> bool {
@@ -205,6 +236,10 @@ pub mod prof {
     }
     /// whether `start` ran: every import's guard reads only this when profiling is off (not the thread-local)
     static ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    #[inline(always)]
+    pub fn on() -> bool {
+        ON.load(std::sync::atomic::Ordering::Relaxed)
+    }
     pub fn start() {
         ON.store(true, std::sync::atomic::Ordering::Relaxed);
         PROF.with(|p| *p.borrow_mut() = Some(P { stack: vec![INTERP], last: Instant::now(), ns: [0; 37], switches: 0, snaps: vec![] }));
@@ -414,7 +449,7 @@ pub fn op_index<C: Cx>(c: &mut C, a: i64, i: i64) -> anyhow::Result<i64> {
 pub fn op_size<C: Cx>(c: &mut C, a: i64) -> anyhow::Result<i64> {
         let _g = prof::Guard::new(prof::IMPORT_BASE + 8); // size
         let h = c.h();
-        let n = match &*h.dec(a) {
+        let n = match h.val(a) {
             Value::Array(_, vs) => vs.len(),
             _ => array(&h.dec(a))?.len(),
         };

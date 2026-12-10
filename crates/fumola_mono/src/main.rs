@@ -228,12 +228,27 @@ pub extern "C" fn fumola_finish(b: i64) -> i64 {
 pub extern "C" fn fumola_proj(t: i64, k: i32) -> i64 {
     ok(op_proj(&mut MonoCx, t, k))
 }
+// step 5: the fast path inline here, the general path out of line, so wasm-opt can inline this export into the bodies
 #[no_mangle]
 pub extern "C" fn fumola_index(a: i64, i: i64) -> i64 {
+    if let Some(w) = host().index_fast(a, i) {
+        return w;
+    }
+    index_slow(a, i)
+}
+#[inline(never)]
+fn index_slow(a: i64, i: i64) -> i64 {
     ok(op_index(&mut MonoCx, a, i))
 }
 #[no_mangle]
 pub extern "C" fn fumola_size(a: i64) -> i64 {
+    if let Some(w) = host().size_fast(a) {
+        return w;
+    }
+    size_slow(a)
+}
+#[inline(never)]
+fn size_slow(a: i64) -> i64 {
     ok(op_size(&mut MonoCx, a))
 }
 #[no_mangle]

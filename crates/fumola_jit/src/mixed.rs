@@ -110,11 +110,12 @@ const IMPORTS: &str = r#"  (import "fumola" "bin" (func $h_bin (param i32 i64 i6
 
 /// Which of the boundary changes are on (FUMOLA_JIT_STEPS, default all): 0 none, 1 in-place pushes, 2 also calls
 /// by `entry` and inline patterns, 3 also switches on a tuple without building it, 4 also direct handles (an element, a
-/// field or an option's content crosses as a borrowed address, not a new slot; mixed_core `borrow`). For timing the
+/// field or an option's content crosses as a borrowed address, not a new slot; mixed_core `borrow`), 5 also an array's
+/// element and size read on a fast path small enough to inline (mixed_core `index_fast`; arrays in a fixed layout). For timing the
 /// steps against each other in one job, on one runner.
 pub fn steps() -> u32 {
     static S: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *S.get_or_init(|| std::env::var("FUMOLA_JIT_STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(4))
+    *S.get_or_init(|| std::env::var("FUMOLA_JIT_STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(5))
 }
 
 /// A body's identity across runs and builds (^ticket(1005), the monolithic Wasm): FNV-1a over its generated text, which
