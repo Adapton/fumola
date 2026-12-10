@@ -1,0 +1,56 @@
+name: Report 87, larger inputs at the newest runtime (300,000 to 500,000), one job
+
+# ^report(87), Matthew 12-10: the crossover plots extended to 300,000, 400,000 and 500,000 elements, at a few chunk levels,
+# compiled only, at the newest runtime (arrays flat, tuples inline, step 6), with 100,000 and 200,000 as anchors; a run
+# that would take the runner's memory is stopped (report87-data.py MIN_FREE_GB).
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "trial/1004-large2" ]
+    paths:
+      - ".github/workflows/report87-large2.yml"
+
+jobs:
+  data:
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install latest nightly
+        uses: actions-rs/toolchain@v1
+        with:
+          toolchain: nightly
+          override: true
+      - run: rustup target add wasm32-wasip1
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: jit-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: jit-${{ runner.os }}-
+      - name: wasmtime CLI 25.0.3
+        run: |
+          curl -sSL https://github.com/bytecodealliance/wasmtime/releases/download/v25.0.3/wasmtime-v25.0.3-x86_64-linux.tar.xz | tar xJ
+          echo "$PWD/wasmtime-v25.0.3-x86_64-linux" >> "$GITHUB_PATH"
+      - name: Build
+        run: |
+          cargo build --release -p fumola_jit --features run --bin fumola-mixed
+          cargo build --release -p rust_sort_probe
+          cargo build --release -p rust_sort_probe --target wasm32-wasip1
+          RUSTFLAGS="-C link-arg=-zstack-size=536870912" cargo build --release -p fumola --no-default-features --bin fumola-eval --target wasm32-wasip1
+          cp target/wasm32-wasip1/release/rust-sort-probe.wasm target/release/rust-sort-probe.wasm
+      - name: The dataset
+        env:
+          RUST_MIN_STACK: "1073741824"
+        run: |
+          set -o pipefail
+          lscpu | grep -E 'Model name|^CPU\(s\)' || true
+          ulimit -s unlimited
+          RUST_WASM=target/wasm32-wasip1/release/fumola-eval.wasm RUST_PROBE=target/release/rust-sort-probe ROUNDS=3 COUNT=30 timeout 19500 python3 tools/report87-data.py target/release/fumola-mixed 100000:8,18@compiled 200000:8,18@compiled 300000:8,10,12,18@compiled 400000:8,10,12,18@compiled 500000:8,10,12,18@compiled 2>&1 | tee report87-large2.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: report87-large2
+          path: report87-large2.jsonl

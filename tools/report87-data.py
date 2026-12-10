@@ -17,12 +17,38 @@ MODS = sorted(os.path.join(dp, f)[len(ROOT) + 1:] for dp, _, fs in os.walk(os.pa
 COUNT = int(os.environ.get("COUNT", "30")); ROUNDS = int(os.environ.get("ROUNDS", "3"))
 GTIME = shutil.which("time") and os.path.exists("/usr/bin/time")
 
+# (Matthew, 2026-12-10: the crossover to 300,000-500,000) a run that would take the runner's memory is stopped, not the
+# runner: at section 4's commit a run at 200,000 peaked at 12.5 GB of a 16 GB runner, and 300,000 shut the runner down
+# with the whole job's data. MIN_FREE_GB (default 1.5) of the machine's memory is kept free; below it the run is killed
+# and recorded as killed.
+MIN_FREE_KB = float(os.environ.get("MIN_FREE_GB", "1.5")) * 1024 * 1024
+class Done:
+    def __init__(self, returncode, stdout, stderr): self.returncode, self.stdout, self.stderr = returncode, stdout, stderr
+def mem_available_kb():
+    for line in open("/proc/meminfo"):
+        if line.startswith("MemAvailable:"): return int(line.split()[1])
+    return None
+def guarded(cmd, env):
+    import signal, tempfile
+    with tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
+        p = subprocess.Popen(cmd, cwd=ROOT, stdout=out, stderr=err, text=True, env=env, start_new_session=True)
+        killed, t0 = False, time.time()
+        while p.poll() is None:
+            time.sleep(0.5)
+            free = mem_available_kb()
+            if (free is not None and free < MIN_FREE_KB) or time.time() - t0 > 3600:
+                os.killpg(p.pid, signal.SIGKILL); killed = True; p.wait(); break
+        out.seek(0); err.seek(0)
+        e = err.read()
+        if killed: e += "\nKILLED: the machine's free memory fell below MIN_FREE_GB, or an hour passed"
+        return Done(p.returncode, out.read(), e)
+
 def run(prog, jit):
     cmd = [BIN, "--log-warn", "eval", prog, "-i", *MODS]
     if GTIME:
         cmd = ["/usr/bin/time", "-f", "RSS_KB %M", *cmd]
     t = time.time()
-    r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, env=dict(os.environ, FUMOLA_JIT=jit), timeout=3600)
+    r = guarded(cmd, env=dict(os.environ, FUMOLA_JIT=jit))
     wall = time.time() - t
     line = (re.findall(r'"chunks .*"', r.stdout) or [""])[-1]
     head = {k: int(v) for k, v in re.findall(r"(chunks|cells|nodes|plain|native|build) (\d+)", line)}
