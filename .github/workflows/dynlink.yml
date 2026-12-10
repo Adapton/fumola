@@ -54,9 +54,11 @@ jobs:
           ls -la $W
           echo "ulimit -s: $(ulimit -s)"
           echo "=== 1. the trivial program with each module alone (main thread)"
+          set +e
           for f in $MODS; do
             MONO_DYN_MAIN=1 FUMOLA_JIT=0 timeout 120 node tools/mono-dyn.mjs $W --log-warn eval "1 + 2" -i $f > /tmp/o.txt 2>&1; c=$?
-            echo "$c $f $(grep -v ExperimentalWarning /tmp/o.txt | grep -v trace-warnings | tail -1 | cut -c1-120)"
+            MONO_DYN_STACK_MB=1024 FUMOLA_JIT=0 timeout 120 node tools/mono-dyn.mjs $W --log-warn eval "1 + 2" -i $f > /tmp/w.txt 2>&1; cw=$?
+            echo "main $c worker $cw $f $(grep -v ExperimentalWarning /tmp/o.txt | grep -v trace-warnings | tail -1 | cut -c1-100)"
           done
           echo "=== 2. a native backtrace: the trivial program, every module, main thread"
           sudo apt-get install -y -qq gdb > /dev/null 2>&1 || true
