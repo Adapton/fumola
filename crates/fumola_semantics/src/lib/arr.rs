@@ -277,7 +277,8 @@ mod tests {
         a.iter()
             .map(|v| match &**v {
                 Value::Nat(x) => x.try_into().unwrap(),
-                _ => panic!(),
+                // not a Nat: a value no test expects, so the comparison fails (no panic, docs/panic-audit.md)
+                _ => u64::MAX,
             })
             .collect()
     }

@@ -26,12 +26,14 @@ fn run() {
             };
             (prog, files)
         }
-        None => panic!("usage: fumola-eval eval <program> -i <files...>"),
+        None => fail("usage: fumola-eval eval <program> -i <files...>".into()),
     };
     let mut state = fumola::state::State::empty();
     for path in files.iter() {
-        let src = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {}", path, e));
-        state.set_module(None, path.clone(), &src).unwrap_or_else(|e| panic!("{}: {:?}", path, e));
+        let src = std::fs::read_to_string(path).unwrap_or_else(|e| fail(format!("{}: {}", path, e)));
+        if let Err(e) = state.set_module(None, path.clone(), &src) {
+            fail(format!("{}: {:?}", path, e))
+        }
     }
     use fumola_semantics::vm_types::Active;
     let prelude = state
@@ -56,4 +58,10 @@ fn run() {
             std::process::exit(1)
         }
     }
+}
+
+/// A usage or file error: said, and the process exits (no panic, docs/panic-audit.md)
+fn fail(msg: String) -> ! {
+    eprintln!("fumola-eval: {}", msg);
+    std::process::exit(2)
 }
