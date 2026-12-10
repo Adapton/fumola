@@ -1,0 +1,65 @@
+name: The runtime as Wasm, against native (go/no-go)
+
+# ^ticket(1004), a shared representation: compiled code and the runtime in one Wasm memory, linked, so values never
+# convert at the boundary. First question: how much slower is the runtime itself (interpreter, Adapton graph, im_rc,
+# bigints) as Wasm? The same `fumola-eval` (the CLI's eval without the REPL), native and wasm32-wasip1 (under the wasmtime CLI, the version fumola_jit
+# links), on report 87's bench, in one job on one runner, rounds interleaved.
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "exp/1004-*" ]
+    paths:
+      - "tools/runtime-wasm.py"
+      - ".github/workflows/runtime-wasm.yml"
+      - "crates/fumola/src/bin/fumola-eval.rs"
+      - "crates/rust_sort_probe/**"
+
+jobs:
+  runtime-wasm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install latest nightly
+        uses: actions-rs/toolchain@v1
+        with:
+          toolchain: nightly
+          override: true
+      - run: rustup target add wasm32-wasip1
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: rtwasm-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: rtwasm-${{ runner.os }}-
+      - name: wasmtime CLI 25.0.3
+        run: |
+          curl -sSL https://github.com/bytecodealliance/wasmtime/releases/download/v25.0.3/wasmtime-v25.0.3-x86_64-linux.tar.xz | tar xJ
+          echo "$PWD/wasmtime-v25.0.3-x86_64-linux" >> "$GITHUB_PATH"
+      - name: Build native and wasm32-wasip1
+        run: |
+          cargo build --release -p fumola --no-default-features --bin fumola-eval
+          # the interpreter recurses deeply on long lists: a 512 MB shadow stack in linear memory
+          RUSTFLAGS="-C link-arg=-zstack-size=536870912" cargo build --release -p fumola --no-default-features --bin fumola-eval --target wasm32-wasip1
+          ls -la target/release/fumola-eval target/wasm32-wasip1/release/fumola-eval.wasm
+      - name: Native against Wasm, one runner
+        run: |
+          set -o pipefail
+          ulimit -s unlimited
+          ROUNDS=5 COUNT=30 timeout 6000 python3 tools/runtime-wasm.py target/release/fumola-eval target/wasm32-wasip1/release/fumola-eval.wasm 500:9 1000:10 10000:6,14 2>&1 | tee runtime-wasm.txt
+      - name: An ordinary Rust sort of plain integers, native and Wasm, same runner
+        run: |
+          set -o pipefail
+          cargo build --release -p rust_sort_probe
+          cargo build --release -p rust_sort_probe --target wasm32-wasip1
+          for r in 1 2 3; do
+            ./target/release/rust-sort-probe 201 500 1000 10000
+            wasmtime run target/wasm32-wasip1/release/rust-sort-probe.wasm 201 500 1000 10000
+          done 2>&1 | tee -a runtime-wasm.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: runtime-wasm
+          path: runtime-wasm.txt

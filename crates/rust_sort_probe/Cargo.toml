@@ -1,0 +1,10 @@
+[package]
+name = "rust_sort_probe"
+version = "0.1.0"
+edition = "2021"
+description = "Report 87's reference sort: an ordinary Rust sort of plain integers, built native and for Wasm (^ticket(1004))"
+license = "Apache-2.0"
+
+[[bin]]
+name = "rust-sort-probe"
+path = "src/main.rs"

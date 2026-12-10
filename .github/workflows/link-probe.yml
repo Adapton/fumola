@@ -1,0 +1,53 @@
+name: Linking probe (Wasm to Wasm against host calls)
+
+# ^ticket(1005): what one runtime operation costs compiled code when the runtime is Wasm and the call is Wasm to Wasm,
+# against today's wasmtime host imports, the operation's body the same source in both (fumola_jit/src/probe_core.rs).
+# Also: the values in a fixed layout in the runtime's memory, read by compiled code with plain loads (probe_flat.rs).
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "exp/1004-*" ]
+    paths:
+      - "crates/fumola_jit/src/probe_core.rs"
+      - "crates/fumola_jit/src/probe_flat.rs"
+      - "crates/fumola_jit/src/bin/fumola-link-probe.rs"
+      - "crates/fumola_rt_probe/**"
+      - ".github/workflows/link-probe.yml"
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install latest nightly
+        uses: actions-rs/toolchain@v1
+        with:
+          toolchain: nightly
+          override: true
+      - run: rustup target add wasm32-unknown-unknown
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: jit-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: jit-${{ runner.os }}-
+      - name: Build the runtime as Wasm, and the probe
+        run: |
+          cargo build --release -p fumola_rt_probe --target wasm32-unknown-unknown
+          ls -la target/wasm32-unknown-unknown/release/fumola_rt_probe.wasm
+          cargo build --release -p fumola_jit --features run --bin fumola-link-probe
+      - name: Native, host imports, linked; interleaved rounds
+        run: |
+          set -o pipefail
+          lscpu | grep -E 'Model name' || true
+          for n in 1000 10000; do
+            ./target/release/fumola-link-probe target/wasm32-unknown-unknown/release/fumola_rt_probe.wasm $n 200 7
+          done 2>&1 | tee link-probe.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: link-probe
+          path: link-probe.txt
