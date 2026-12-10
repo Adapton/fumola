@@ -141,6 +141,10 @@ impl Mono {
             return None;
         }
         self.linked.set(self.linked.get() + 1);
+        // FUMOLA_MONO_SHOW=1: each body linked, its whole text, so a run before an edit and one after can be diffed
+        if std::env::var("FUMOLA_MONO_SHOW").is_ok() {
+            eprintln!("BODY {:016x} BEGIN\n{}\nBODY {:016x} END", h, wat, h);
+        }
         self.by_hash.borrow_mut().insert(h, id);
         Some(id)
     }

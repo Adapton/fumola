@@ -51,6 +51,14 @@ jobs:
           do { let t0 = prim "clockMicros" (); let _ = MS.exampleMergeSort(); let t1 = prim "clockMicros" (); "example_us " # debug_show (t1 - t0) }'
           MONO_DYN_STACK_MB=64 FUMOLA_JIT=1 FUMOLA_MONO_DYN=1 FUMOLA_MONO_DYN_VERBOSE=1 timeout 600 node tools/mono-dyn.mjs target/wasm32-wasip1/release/fumola-mono.wasm \
             --log-warn eval "$P" -i $MODS --edit fumola/examples/mergeSort/mergeSort.fumola "generateSceneFullDemand(10, 23, null)" "generateSceneFullDemand(10, 24, null)" 2>&1 | grep -v "^wasi: "
+      - name: Which bodies an edit links again, and why (their text, diffed)
+        run: |
+          MODS=$(find fumola -name '*.fumola' | sort)
+          P='import MS "fumola/examples/mergeSort/mergeSort";
+          do { let t0 = prim "clockMicros" (); let _ = MS.chunkedSort1000(); let t1 = prim "clockMicros" (); "example_us " # debug_show (t1 - t0) }'
+          MONO_DYN_STACK_MB=64 FUMOLA_JIT=1 FUMOLA_MONO_DYN=1 FUMOLA_MONO_SHOW=1 timeout 600 node tools/mono-dyn.mjs target/wasm32-wasip1/release/fumola-mono.wasm \
+            --log-warn eval "$P" -i $MODS --edit fumola/examples/mergeSort/mergeSort.fumola "chunkedSort(10, 1000, 6, null)" "chunkedSort(10, 1001, 6, null)" > bodies.txt 2>&1 || true
+          python3 tools/body-diff.py bodies.txt
       - name: The edits, linked against interpreted, rounds interleaved
         run: |
           set -o pipefail
