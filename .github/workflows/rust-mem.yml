@@ -1,0 +1,57 @@
+name: Report 87 Table 19, Rust's sorts alone, their peak memory (one runner)
+
+# ^report(87) Table 19, the story's other side: Rust's sort with no Fumola code (slice::sort of plain integers), and
+# the runtime's arraySort over Fumola's values, each run's peak memory, native and as Wasm (tools/rust-mem.py).
+on:
+  push:
+    branches: [ "trial/1004-large2" ]
+    paths:
+      - ".github/workflows/rust-mem.yml"
+      - "tools/rust-mem.py"
+  workflow_dispatch:
+
+jobs:
+  rust-mem:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install latest nightly
+        uses: actions-rs/toolchain@v1
+        with:
+          toolchain: nightly
+          override: true
+      - run: rustup target add wasm32-wasip1
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: jit-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: jit-${{ runner.os }}-
+      - name: wasmtime CLI 25.0.3
+        run: |
+          curl -sSL https://github.com/bytecodealliance/wasmtime/releases/download/v25.0.3/wasmtime-v25.0.3-x86_64-linux.tar.xz | tar xJ
+          echo "$PWD/wasmtime-v25.0.3-x86_64-linux" >> "$GITHUB_PATH"
+      - name: Build
+        run: |
+          cargo build --release -p fumola_jit --features run --bin fumola-mixed
+          cargo build --release -p rust_sort_probe
+          cargo build --release -p rust_sort_probe --target wasm32-wasip1
+          RUSTFLAGS="-C link-arg=-zstack-size=536870912" cargo build --release -p fumola --no-default-features --bin fumola-eval --target wasm32-wasip1
+          cp target/wasm32-wasip1/release/rust-sort-probe.wasm target/release/rust-sort-probe.wasm
+      - name: Rust's sorts, their peak memory
+        env:
+          RUST_MIN_STACK: "1073741824"
+        run: |
+          set -o pipefail
+          ulimit -s unlimited
+          lscpu | grep -E 'Model name|^CPU\(s\)' || true
+          RUST_WASM=target/wasm32-wasip1/release/fumola-eval.wasm RUST_PROBE=target/release/rust-sort-probe ROUNDS=3 \
+            python3 tools/rust-mem.py target/release/fumola-mixed 100000 200000 300000 400000 500000 2>&1 | tee rust-mem.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rust-mem
+          path: rust-mem.jsonl

@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+# ^report(87) Table 19 (Matthew, 2026-12-10: "the peak memory for the Rust sort (no Fumola code)"): Rust's sorts alone,
+# each run's peak memory (/usr/bin/time) and its sort's time, native and as Wasm (wasmtime), rounds interleaved:
+#   ordinary   slice::sort of n plain integers (crates/rust_sort_probe), no Fumola at all
+#   arraysort  the runtime's arraySort over Fumola's values, as Table 19 times it: the input built in Fumola, then sorted
+#   input      the same program without the sort: the runtime and its input alone, so arraysort - input is the sort's own
+#   RUST_PROBE=target/release/rust-sort-probe RUST_WASM=<fumola-eval.wasm> python3 tools/rust-mem.py target/release/fumola-mixed 100000 200000
+import json, os, re, subprocess, sys
+HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.join(HERE, "..")
+BIN = sys.argv[1]; SIZES = [int(x) for x in sys.argv[2:]]
+MODS = sorted(os.path.join(dp, f)[len(ROOT) + 1:] for dp, _, fs in os.walk(os.path.join(ROOT, "fumola")) for f in fs if f.endswith(".fumola"))
+RW, RP = os.environ["RUST_WASM"], os.environ["RUST_PROBE"]
+ROUNDS = int(os.environ.get("ROUNDS", "3")); WSTACK = os.environ.get("WASM_STACK", str(512 << 20))
+WT = ["wasmtime", "run", "--dir=.", "-W", f"max-wasm-stack={WSTACK}"]
+def prog(n, sort):
+    s = 'let t0 = prim "clockMicros" (); let s = prim "arraySort" v; let t1 = prim "clockMicros" (); "rustsort " # debug_show(t1 - t0) # " " # debug_show(s.size())' if sort \
+        else '"rustsort 0 " # debug_show(v.size())'
+    return ("import R \"fumola/collections/randomInput\";\ndo {\n"
+            "  func vals(a : [(Nat, Nat)], i : Nat, acc : [Nat]) : [Nat] { if (i >= a.size()) acc else vals(a, i + 1, prim \"arrayPushBack\" (acc, a[i].1)) };\n"
+            f"  let v = vals(R.generateRandomInput(10, {n}), 0, []);\n  {s}\n}}")
+def timed(cmd, env=None):
+    r = subprocess.run(["/usr/bin/time", "-f", "RSS_KB %M", *cmd], cwd=ROOT, capture_output=True, text=True, env=dict(os.environ, **(env or {})), timeout=3600)
+    rss = re.findall(r"RSS_KB (\d+)", r.stderr)
+    return r, int(rss[-1]) if rss else None
+print(json.dumps({"meta": {"rounds": ROUNDS, "sha": os.environ.get("GITHUB_SHA", ""), "run": os.environ.get("GITHUB_RUN_ID", "")}}), flush=True)
+for rnd in range(ROUNDS):
+    for n in SIZES:
+        for target, cmd in (("native", [RP]), ("wasm", [*WT, RP + ".wasm"])):
+            r, rss = timed([*cmd, "1", str(n)])
+            m = re.search(r"(\d+(?:\.\d+)?)", r.stdout.split(n.__str__(), 1)[-1]) if r.stdout else None
+            print(json.dumps({"what": "ordinary", "target": target, "n": n, "round": rnd, "rss_kb": rss, "out": r.stdout.strip()[-160:], "exit": r.returncode}), flush=True)
+        for what, sort in (("arraysort", True), ("input", False)):
+            for target, cmd in (("native", [BIN]), ("wasm", [*WT, RW])):
+                r, rss = timed([*cmd, "--log-warn", "eval", prog(n, sort), "-i", *MODS], {"FUMOLA_JIT": "0"})
+                m = re.search(r"rustsort (\d+) (\d+)", r.stdout)
+                print(json.dumps({"what": what, "target": target, "n": n, "round": rnd, "rss_kb": rss, "ms": int(m.group(1)) / 1e3 if m else None,
+                                  "size": int(m.group(2)) if m else None, "exit": r.returncode, "err": "" if m else (r.stdout + r.stderr)[-300:]}), flush=True)
