@@ -53,22 +53,19 @@ jobs:
           W=target/wasm32-wasip1/release/fumola-mono.wasm
           ls -la $W
           echo "ulimit -s: $(ulimit -s)"
-          echo "=== 1. a trivial program, interpreted, worker 256 MB, the modules loaded"
-          MONO_DYN_STACK_MB=256 FUMOLA_JIT=0 timeout 120 node tools/mono-dyn.mjs $W --log-warn eval "1 + 2" -i $MODS 2>&1 | tail -5; echo "exit ${PIPESTATUS[0]}"
-          echo "=== 1b. the example imported, not run"
-          MONO_DYN_STACK_MB=256 FUMOLA_JIT=0 timeout 120 node tools/mono-dyn.mjs $W --log-warn eval 'import MS "fumola/examples/mergeSort/mergeSort"; 1' -i $MODS 2>&1 | tail -5; echo "exit ${PIPESTATUS[0]}"
-          for ss in 8000 30000 60000; do
-            echo "=== 2. the example, interpreted, main thread, --stack-size=$ss"
-            MONO_DYN_MAIN=1 FUMOLA_JIT=0 timeout 600 node --stack-size=$ss tools/mono-dyn.mjs $W --log-warn eval "$P" -i $MODS 2>&1 | tail -5; echo "exit ${PIPESTATUS[0]}"
+          echo "=== 1. the trivial program with each module alone (main thread)"
+          for f in $MODS; do
+            MONO_DYN_MAIN=1 FUMOLA_JIT=0 timeout 120 node tools/mono-dyn.mjs $W --log-warn eval "1 + 2" -i $f > /tmp/o.txt 2>&1; c=$?
+            echo "$c $f $(grep -v ExperimentalWarning /tmp/o.txt | grep -v trace-warnings | tail -1 | cut -c1-120)"
           done
-          echo "=== 3. the example, interpreted, worker 4096 MB"
-          MONO_DYN_STACK_MB=4096 FUMOLA_JIT=0 timeout 600 node tools/mono-dyn.mjs $W --log-warn eval "$P" -i $MODS 2>&1 | tail -5; echo "exit ${PIPESTATUS[0]}"
-          echo "=== 4. the example under wasmtime, interpreted"
+          echo "=== 2. a native backtrace: the trivial program, every module, main thread"
+          sudo apt-get install -y -qq gdb > /dev/null 2>&1 || true
+          MONO_DYN_MAIN=1 FUMOLA_JIT=0 timeout 300 gdb -q -batch -ex run -ex bt -ex "info registers rip" --args node tools/mono-dyn.mjs $W --log-warn eval "1 + 2" -i $MODS 2>&1 | grep -v "^\[New Thread\|^\[Thread\|ExperimentalWarning\|trace-warnings" | tail -40
+          echo "=== 3. the example under wasmtime, interpreted"
           curl -sSL https://github.com/bytecodealliance/wasmtime/releases/download/v25.0.3/wasmtime-v25.0.3-x86_64-linux.tar.xz | tar xJ
-          timeout 600 ./wasmtime-v25.0.3-x86_64-linux/wasmtime run --trap-unknown-imports --dir=. -W max-wasm-stack=536870912 --env FUMOLA_JIT=0 $W --log-warn eval "$P" -i $MODS 2>&1 | tail -5; echo "exit ${PIPESTATUS[0]}"
-          for ss in 8000 60000; do
-            echo "=== 5. the example under wasmtime, interpreted, max-wasm-stack ${ss} KB"
-            timeout 600 ./wasmtime-v25.0.3-x86_64-linux/wasmtime run --trap-unknown-imports --dir=. -W max-wasm-stack=$((ss * 1024)) --env FUMOLA_JIT=0 $W --log-warn eval "$P" -i $MODS 2>&1 | tail -3; echo "exit ${PIPESTATUS[0]}"
+          for ss in 8000 60000 524288; do
+            echo "--- max-wasm-stack ${ss} KB"
+            timeout 600 ./wasmtime-v25.0.3-x86_64-linux/wasmtime run -W unknown-imports-trap=y -W max-wasm-stack=$((ss * 1024)) --dir=. --env FUMOLA_JIT=0 $W --log-warn eval "$P" -i $MODS 2>&1 | tail -3; echo "exit ${PIPESTATUS[0]}"
           done
           exit 0
       - name: The edits, linked against interpreted, rounds interleaved
