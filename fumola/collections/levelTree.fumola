@@ -1377,7 +1377,8 @@ module {
     switch xs {
       case null null;
       case (?c) {
-        if (n <= 1) { return leafSortedBy(c.symbol, c.element, nil, le) };
+        // (a placeholder's chunk is empty: no stream at all, as the level tree's #empty leaf gives none; a merge reads a chunk's first)
+        if (n <= 1) { return if (c.element.size() == 0) null else leafSortedBy(c.symbol, c.element, nil, le) };
         let (best, bestCell, cutSym) = balancedCut(c.next, c.symbol, n);
         let left = force (cutSym(`CL) := thunk { balancedChunkRun(xs, best, k, le, nil) });
         let right = force (cutSym(`CR) := thunk { balancedChunkRun(bestCell, n - best, k, le, nil) });

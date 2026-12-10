@@ -4,6 +4,13 @@ name: Report 88's comparator sweep
 # one job per comparator; each job also times Rust's sort_by with the same comparator (rust_sort_probe, RUST_SORT_KIND).
 on:
   workflow_dispatch:
+    inputs:
+      cmps:
+        description: 'comparators, a JSON list'
+        default: '["nat", "record", "point", "seq16", "seq128"]'
+      shapes:
+        description: 'divisions, a JSON list'
+        default: '["tree", "balanced"]'
   push:
     branches: [ "exp/1004-*" ]
     paths:
@@ -17,9 +24,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cmp: [nat, record, point, seq16, seq128]
+        cmp: ${{ fromJSON(inputs.cmps || '["nat", "record", "point", "seq16", "seq128"]') }}
         # (Matthew, 2026-12-10: balance as a best practice) the level tree's own shape, and the balanced cut over chunks
-        shape: [tree, balanced]
+        shape: ${{ fromJSON(inputs.shapes || '["tree", "balanced"]') }}
     steps:
       - uses: actions/checkout@v4
       - name: Install latest nightly
@@ -51,7 +58,7 @@ jobs:
           RUST_MIN_STACK: "1073741824"
         run: |
           ulimit -s unlimited
-          SHAPE=${{ matrix.shape }} CMP=${{ matrix.cmp }} STICKY=7 python3 tools/cmp-sweep.py inductive 200 4 at:3,77 > smoke.fumola
+          SHAPE=${{ matrix.shape }} CMP=${{ matrix.cmp }} STICKY=3 python3 tools/cmp-sweep.py inductive 300 2 at:3,77,298 > smoke.fumola
           for j in 0 1; do
             FUMOLA_JIT=$j target/release/fumola-mixed --log-warn eval "$(cat smoke.fumola)" -i $(find fumola -name '*.fumola' | sort) | tail -2 | tee smoke-$j.txt
             grep -q ' chunks [0-9]' smoke-$j.txt && ! grep -q WRONG smoke-$j.txt
