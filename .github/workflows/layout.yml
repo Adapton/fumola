@@ -7,6 +7,7 @@ name: A fixed layout, against the commit before it (one runner)
 # sides; the new side also at step 5, its fast path for an array's element and size).
 #
 # Then tuples (exp/1004-tuples): a tuple's fields in the same layout (Value::Tuple(Arr)), against 89c9a0c, the arrays alone.
+# Then (exp/1004-tuples-inline) a tuple's fields inline in the value, up to four (SmallVec), against 89c9a0c.
 on:
   push:
     branches: [ "exp/1004-*" ]

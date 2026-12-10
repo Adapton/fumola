@@ -69,13 +69,13 @@ impl PeekValue for NodeInfo {
 
 impl<X: PeekValue, Y: PeekValue> PeekValue for (X, Y) {
     fn into_value_(self) -> Value_ {
-        Value::Tuple(crate::arr!(self.0.into_value_(), self.1.into_value_())).share()
+        Value::Tuple(crate::tup!(self.0.into_value_(), self.1.into_value_())).share()
     }
 }
 
 impl<X: PeekValue, Y: PeekValue, Z: PeekValue> PeekValue for (X, Y, Z) {
     fn into_value_(self) -> Value_ {
-        Value::Tuple(crate::arr!(
+        Value::Tuple(crate::tup!(
             self.0.into_value_(),
             self.1.into_value_(),
             self.2.into_value_()
@@ -137,7 +137,7 @@ impl PeekValue for Action {
         match self {
             Action::Force(closed_exp, v) => variant(
                 "force_",
-                Value::Tuple(crate::arr![Value::Thunk(closed_exp).share(), v]).share(),
+                Value::Tuple(crate::tup![Value::Thunk(closed_exp).share(), v]).share(),
             ),
             Action::ForceBegin(closed_exp) => {
                 variant("forceBegin", Value::Thunk(closed_exp).share())

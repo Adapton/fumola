@@ -5,6 +5,8 @@ use std::slice::Iter;
 
 use crate::Interruption;
 pub use crate::arr::Arr;
+/// A tuple's fields, held inside the value: up to four with no allocation of their own (^ticket(1005)).
+pub type Tup = smallvec::SmallVec<[Value_; 4]>;
 use crate::adapton::{Pointer as AdaptonPointer, Space as AdaptonSpace, Time as AdaptonTime};
 use crate::dynamic::Dynamic;
 use crate::vm_types::LocalPointer;
@@ -166,7 +168,7 @@ pub enum Value {
     Text(Text),
     Blob(Vec<u8>),
     Array(Mut, Arr),
-    Tuple(Arr),
+    Tuple(Tup),
     Object(HashMap<Id, FieldValue>),
     Option(Value_),
     Variant(Id, Option<Value_>),
@@ -524,7 +526,7 @@ impl Value {
         }
     }
 
-    pub fn into_tuple_or<E>(&self, err: E) -> Result<Arr, E> {
+    pub fn into_tuple_or<E>(&self, err: E) -> Result<Tup, E> {
         match self {
             Value::Tuple(vs) => Ok(vs.clone()),
             _ => Err(err),

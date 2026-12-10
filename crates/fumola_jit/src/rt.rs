@@ -100,7 +100,7 @@ pub(crate) fn prim_parts(name: &str, parts: &[Value_]) -> anyhow::Result<Value_>
                 return err("IndexOutOfBounds");
             }
             let r = l.split_off(i);
-            Value::Tuple(fumola_semantics::arr![arr(l), arr(r)]).share()
+            Value::Tuple(fumola_semantics::tup![arr(l), arr(r)]).share()
         }
         "ArraySlice" => {
             let mut a = array(&parts[0])?;

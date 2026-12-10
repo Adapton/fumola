@@ -53,7 +53,7 @@ impl Rt {
         let n = n as u64;
         let mut vs = fumola_semantics::arr::Arr::new();
         for i in 0..n {
-            let t = Value::Tuple(fumola_semantics::arr![Value::Nat(BigUint::from(i)).share(), Value::Nat(BigUint::from((i * 7919) % n.max(1))).share()]);
+            let t = Value::Tuple(fumola_semantics::tup![Value::Nat(BigUint::from(i)).share(), Value::Nat(BigUint::from((i * 7919) % n.max(1))).share()]);
             vs.push_back(t.share());
         }
         self.enc(Value::Array(Mut::Const, vs).share())

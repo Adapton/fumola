@@ -450,7 +450,7 @@ fn nonempty_stack_cont<A: Active>(active: &mut A, v: Value_) -> Result<Step, Int
                     let array = array
                         .into_iter()
                         .map(|(v1, v2)| {
-                            Value::Tuple(crate::arr![v1.clone(), v2.clone()]).share()
+                            Value::Tuple(crate::tup![v1.clone(), v2.clone()]).share()
                         })
                         .collect();
                     let position = active.store().alloc_array_iter_position().local;
