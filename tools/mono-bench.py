@@ -65,4 +65,4 @@ for spec in sys.argv[3:]:
         base = res["native_mixed"]["counts"]
         agree = base is not None and all(res[n]["counts"] == base for n in res if res[n]["counts"] is not None)
         cells = " ".join(f"{n} repair={statistics.median(x['r']):.2f} stream={statistics.median(x['s']):.2f} plain={statistics.median(x['p']):.1f} build={statistics.median(x['b']):.1f}" for n, x in res.items() if x["r"])
-        print(f"n={size} K={k} rounds={ROUNDS} counts_agree={agree} wrong={any(x['wrong'] for x in res.values())} {cells} | {res['mono']['mono']}", flush=True)
+        print(f"n={size} K={k} rounds={ROUNDS} counts_agree={agree} wrong={any(x['wrong'] for x in res.values())} {cells} | {next((x['mono'] for x in res.values() if x['mono']), '')}", flush=True)
