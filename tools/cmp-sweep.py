@@ -84,8 +84,8 @@ do {{
     }})
   }};
   let shape = M.treeShape(force tree_);
-  let stable = {'"stable " # (if (out0.size() == plainSorted.size() and sameAt(out0, plainSorted, 0)) "yes " else "NO ") #' if os.environ.get("STABLE") else '""  #'} "";
-  let out = stable # "shape " # debug_show(shape.0) # " " # debug_show(shape.1) # " " # debug_show(shape.2) # " chunks " # debug_show(chunks.size()) # " cells " # debug_show(cellsOut) # " nodes " # debug_show(built)
+  let stableNote = {'"stable " # (if (out0.size() == plainSorted.size() and sameAt(out0, plainSorted, 0)) "yes " else "NO ") #' if os.environ.get("STABLE") else '""  #'} "";
+  let out = stableNote # "shape " # debug_show(shape.0) # " " # debug_show(shape.1) # " " # debug_show(shape.2) # " chunks " # debug_show(chunks.size()) # " cells " # debug_show(cellsOut) # " nodes " # debug_show(built)
     # " plain " # debug_show(tp1 - tp0) # " native 0 build " # debug_show(tb1 - tb0) # (if ok0 "" else " WRONG")
     # " root " # debug_show(rootAt) # ":" # one(rootAt);
 {removals}  out

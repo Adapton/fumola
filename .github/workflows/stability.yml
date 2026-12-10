@@ -1,6 +1,6 @@
 name: Report 88's stability check
 
-# ^report(88): each chunked sort's output equal, element for element, to the plain merge sort's (both stable, so ties keep
+# ^report(88) (rerun 2): each chunked sort's output equal, element for element, to the plain merge sort's (both stable, so ties keep
 # their input order), for every comparator and both divisions, interpreted and compiled (tools/cmp-sweep.py, STABLE=1).
 on:
   workflow_dispatch:
