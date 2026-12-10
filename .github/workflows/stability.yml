@@ -51,9 +51,11 @@ jobs:
             STABLE=1 SHAPE=$shape CMP=$cmp STICKY=$((k + 3)) python3 tools/cmp-sweep.py inductive $n $k at:3,77,1001 > p.fumola
             for j in 0 1; do
               [ $j = 0 ] && [ $n != 2000 ] && continue
-              out=$(FUMOLA_JIT=$j timeout 900 target/release/fumola-mixed --log-warn eval "$(cat p.fumola)" -i $MODS 2>&1 | grep -o '"stable [A-Za-z]*' | head -1)
+              FUMOLA_JIT=$j timeout 900 target/release/fumola-mixed --log-warn eval "$(cat p.fumola)" -i $MODS > o.txt 2>&1 || true
+              out=$(grep -o '"stable [A-Za-z]*' o.txt | head -1)
               echo "$cmp $shape n=$n K=$k jit=$j: ${out:-no output}"
-              case "$out" in *yes) ;; *) fail=1 ;; esac
+              case "$out" in *yes) ;; *) fail=1; tail -c 1500 o.txt ;; esac
+              [ -z "$out" ] && [ "$cmp" = nat ] && [ "$shape" = tree ] && { echo "--- the program's head"; head -c 600 p.fumola; exit 1; }
             done
           done; done; done
           exit $fail
