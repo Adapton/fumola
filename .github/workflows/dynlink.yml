@@ -53,16 +53,16 @@ jobs:
           W=target/wasm32-wasip1/release/fumola-mono.wasm
           ls -la $W
           echo "ulimit -s: $(ulimit -s)"
-          echo "=== 1. the trivial program with each module alone (main thread)"
           set +e
-          for f in $MODS; do
-            MONO_DYN_MAIN=1 FUMOLA_JIT=0 timeout 120 node tools/mono-dyn.mjs $W --log-warn eval "1 + 2" -i $f > /tmp/o.txt 2>&1; c=$?
-            MONO_DYN_STACK_MB=1024 FUMOLA_JIT=0 timeout 120 node tools/mono-dyn.mjs $W --log-warn eval "1 + 2" -i $f > /tmp/w.txt 2>&1; cw=$?
-            echo "main $c worker $cw $f $(grep -v ExperimentalWarning /tmp/o.txt | grep -v trace-warnings | tail -1 | cut -c1-100)"
-          done
-          echo "=== 2. a native backtrace: the trivial program, every module, main thread"
-          sudo apt-get install -y -qq gdb > /dev/null 2>&1 || true
-          MONO_DYN_MAIN=1 FUMOLA_JIT=0 timeout 300 gdb -q -batch -ex run -ex bt -ex "info registers rip" --args node tools/mono-dyn.mjs $W --log-warn eval "1 + 2" -i $MODS 2>&1 | grep -v "^\[New Thread\|^\[Thread\|ExperimentalWarning\|trace-warnings" | tail -40
+          echo "=== 1. the prelude alone, the whole output"
+          MONO_DYN_STACK_MB=1024 FUMOLA_JIT=0 timeout 120 node --stack-trace-limit=50 tools/mono-dyn.mjs $W --log-warn eval "1 + 2" -i fumola/system/prelude.fumola 2>&1 | grep -v "ExperimentalWarning\|trace-warnings" | head -40; echo "exit ${PIPESTATUS[0]}"
+          NOPRE=$(echo "$MODS" | grep -v prelude)
+          echo "=== 2. every module but the prelude, the trivial program, worker"
+          MONO_DYN_STACK_MB=1024 FUMOLA_JIT=0 timeout 120 node tools/mono-dyn.mjs $W --log-warn eval "1 + 2" -i $NOPRE 2>&1 | grep -v "ExperimentalWarning\|trace-warnings" | tail -5; echo "exit ${PIPESTATUS[0]}"
+          echo "=== 2b. every module but the prelude, the example, interpreted, worker"
+          MONO_DYN_STACK_MB=1024 FUMOLA_JIT=0 timeout 600 node tools/mono-dyn.mjs $W --log-warn eval "$P" -i $NOPRE 2>&1 | grep -v "ExperimentalWarning\|trace-warnings" | tail -5; echo "exit ${PIPESTATUS[0]}"
+          echo "=== 2c. every module but the prelude, the example, linked, worker"
+          MONO_DYN_STACK_MB=1024 FUMOLA_JIT=1 FUMOLA_MONO_DYN=1 FUMOLA_MONO_DYN_VERBOSE=1 timeout 600 node tools/mono-dyn.mjs $W --log-warn eval "$P" -i $NOPRE 2>&1 | grep -v "ExperimentalWarning\|trace-warnings" | tail -6; echo "exit ${PIPESTATUS[0]}"
           echo "=== 3. the example under wasmtime, interpreted"
           curl -sSL https://github.com/bytecodealliance/wasmtime/releases/download/v25.0.3/wasmtime-v25.0.3-x86_64-linux.tar.xz | tar xJ
           for ss in 8000 60000 524288; do
