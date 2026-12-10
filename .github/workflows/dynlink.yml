@@ -46,7 +46,6 @@ jobs:
         run: RUSTFLAGS="-Zexport-executable-symbols -C link-arg=-zstack-size=536870912" cargo build --release -p fumola_mono --target wasm32-wasip1
       - name: Diagnose, interpreted and linked, at three stacks
         run: |
-          ulimit -s unlimited
           MODS=$(find fumola -name '*.fumola' | sort)
           P='import MS "fumola/examples/mergeSort/mergeSort";
           do { let t0 = prim "clockMicros" (); let _ = MS.exampleMergeSort(); let t1 = prim "clockMicros" (); "example_us " # debug_show (t1 - t0) }'
@@ -54,16 +53,18 @@ jobs:
           ls -la $W
           echo "ulimit -s: $(ulimit -s)"
           set +e
-          NOPRE=$(echo "$MODS" | grep -v prelude)
-          for flags in "" "--liftoff-only" "--no-wasm-tier-up" "--no-liftoff" "--no-wasm-lazy-compilation"; do
-            echo "=== every module but the prelude, the trivial program, worker, node $flags"
-            MONO_DYN_STACK_MB=1024 FUMOLA_JIT=0 timeout 300 node $flags tools/mono-dyn.mjs $W --log-warn eval "1 + 2" -i $NOPRE 2>&1 | grep -v "ExperimentalWarning\|trace-warnings" | tail -4; echo "exit ${PIPESTATUS[0]}"
-          done
-          for flags in "--liftoff-only" "--no-wasm-tier-up"; do
-            echo "=== every module, the example, interpreted, worker, node $flags"
-            MONO_DYN_STACK_MB=1024 FUMOLA_JIT=0 timeout 600 node $flags tools/mono-dyn.mjs $W --log-warn eval "$P" -i $MODS 2>&1 | grep -v "ExperimentalWarning\|trace-warnings" | tail -4; echo "exit ${PIPESTATUS[0]}"
-            echo "=== every module, the example, linked, worker, node $flags"
-            MONO_DYN_STACK_MB=1024 FUMOLA_JIT=1 FUMOLA_MONO_DYN=1 FUMOLA_MONO_DYN_VERBOSE=1 timeout 600 node $flags tools/mono-dyn.mjs $W --log-warn eval "$P" -i $MODS 2>&1 | grep -v "ExperimentalWarning\|trace-warnings" | tail -5; echo "exit ${PIPESTATUS[0]}"
+          for lim in 1048576 4194304; do for ss in 500000 900000; do
+            [ $((ss)) -ge $((lim)) ] && continue
+            for rep in 1 2 3; do
+              echo "=== main thread, ulimit -s $lim KB, --stack-size=$ss, interpreted, try $rep"
+              ( ulimit -s $lim; MONO_DYN_MAIN=1 FUMOLA_JIT=0 timeout 600 node --stack-size=$ss tools/mono-dyn.mjs $W --log-warn eval "$P" -i $MODS 2>&1 | grep -v "ExperimentalWarning\|trace-warnings" | tail -2; echo "exit ${PIPESTATUS[0]}" )
+              echo "=== main thread, ulimit -s $lim KB, --stack-size=$ss, linked, try $rep"
+              ( ulimit -s $lim; MONO_DYN_MAIN=1 FUMOLA_JIT=1 FUMOLA_MONO_DYN=1 timeout 600 node --stack-size=$ss tools/mono-dyn.mjs $W --log-warn eval "$P" -i $MODS 2>&1 | grep -v "ExperimentalWarning\|trace-warnings" | tail -2; echo "exit ${PIPESTATUS[0]}" )
+            done
+          done; done
+          for mb in 3 4 8; do
+            echo "=== worker $mb MB (a stack V8 can trust): interpreted"
+            MONO_DYN_STACK_MB=$mb FUMOLA_JIT=0 timeout 600 node tools/mono-dyn.mjs $W --log-warn eval "$P" -i $MODS 2>&1 | grep -v "ExperimentalWarning\|trace-warnings" | tail -3; echo "exit ${PIPESTATUS[0]}"
           done
           echo "=== 3. the example under wasmtime, interpreted"
           curl -sSL https://github.com/bytecodealliance/wasmtime/releases/download/v25.0.3/wasmtime-v25.0.3-x86_64-linux.tar.xz | tar xJ
