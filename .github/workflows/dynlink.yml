@@ -1,0 +1,66 @@
+name: Bodies linked to the runtime as they are compiled, after an edit (node)
+
+# ^ticket(1007), ^report(87) section 3.9: Fumola's runtime compiled to Wasm, run by node as a page would run it; compiled
+# bodies linked to it one at a time (tools/mono-dyn.mjs), against the same runtime interpreting everything (the browser
+# hybrid). Each run evaluates one of mergeSort.fumola's examples, edits one constant in it (the input size by one, or
+# which cell is removed), and evaluates it again in the same process (tools/dyn-bench.py).
+on:
+  push:
+    branches: [ "exp/1004-dynlink" ]
+    paths:
+      - "crates/fumola_mono/**"
+      - "tools/mono-dyn.mjs"
+      - "tools/dyn-bench.py"
+      - "tools/package.json"
+      - ".github/workflows/dynlink.yml"
+  workflow_dispatch:
+
+jobs:
+  dynlink:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install latest nightly
+        uses: actions-rs/toolchain@v1
+        with:
+          toolchain: nightly
+          override: true
+      - run: rustup target add wasm32-wasip1
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: dynlink-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            dynlink-${{ runner.os }}-
+            mono-${{ runner.os }}-
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: wabt, for assembling bodies in node
+        run: cd tools && npm install --no-audit --no-fund
+      - name: The runtime as Wasm, its operations exported
+        run: RUSTFLAGS="-Zexport-executable-symbols -C link-arg=-zstack-size=536870912" cargo build --release -p fumola_mono --target wasm32-wasip1
+      - name: Smoke test, one example, linked as it runs
+        run: |
+          ulimit -s unlimited
+          MODS=$(find fumola -name '*.fumola' | sort)
+          P='import MS "fumola/examples/mergeSort/mergeSort";
+          do { let t0 = prim "clockMicros" (); let _ = MS.exampleMergeSort(); let t1 = prim "clockMicros" (); "example_us " # debug_show (t1 - t0) }'
+          FUMOLA_JIT=1 FUMOLA_MONO_DYN=1 FUMOLA_MONO_DYN_VERBOSE=1 node --stack-size=900000 tools/mono-dyn.mjs target/wasm32-wasip1/release/fumola-mono.wasm \
+            --log-warn eval "$P" -i $MODS --edit fumola/examples/mergeSort/mergeSort.fumola "generateSceneFullDemand(10, 23, null)" "generateSceneFullDemand(10, 24, null)"
+      - name: The edits, linked against interpreted, rounds interleaved
+        run: |
+          set -o pipefail
+          ulimit -s unlimited
+          lscpu | grep -E 'Model name|^CPU\(s\)' || true
+          node --version
+          ROUNDS=5 timeout 12000 python3 tools/dyn-bench.py target/wasm32-wasip1/release/fumola-mono.wasm 2>&1 | tee dynlink.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: dynlink
+          path: dynlink.txt

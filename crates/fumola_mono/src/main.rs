@@ -26,10 +26,18 @@ use std::rc::Rc;
 extern "C" {
     /// the linked dispatcher: run body `id`, by its `entry` with `arg` when `has_arg`, else by `run`
     fn jit_run(id: i32, has_arg: i32, arg: i64) -> i64;
+    /// (^ticket(1007), dynamic linking) the host compiles a body's text into a module of its own, links it to this
+    /// runtime's exports, sets it into the table jit_run calls through, and answers its id; -1 when it cannot. The
+    /// static monolith's dispatcher answers -1 always.
+    fn jit_compile(text: *const u8, len: usize) -> i32;
 }
 #[cfg(not(target_arch = "wasm32"))]
 unsafe fn jit_run(_id: i32, _has_arg: i32, _arg: i64) -> i64 {
     panic!("the monolith runs only as Wasm")
+}
+#[cfg(not(target_arch = "wasm32"))]
+unsafe fn jit_compile(_text: *const u8, _len: usize) -> i32 {
+    -1
 }
 
 static mut HOST: *mut MHost = std::ptr::null_mut();
@@ -49,6 +57,14 @@ enum Entry {
 
 pub struct Mono {
     manifest: HashMap<u64, i32>,
+    /// (^ticket(1007)) FUMOLA_MONO_DYN=1: a body not in the manifest is compiled and linked while the program runs
+    /// (jit_compile), once for each distinct text: after an edit, a body whose text is unchanged is found here, and only
+    /// the changed ones are compiled again
+    dynlink: bool,
+    by_hash: RefCell<HashMap<u64, i32>>,
+    linked: std::cell::Cell<usize>,
+    reused: std::cell::Cell<usize>,
+    link_us: std::cell::Cell<u64>,
     cache: RefCell<HashMap<usize, Entry>>,
     found: std::cell::Cell<usize>,
     missing: std::cell::Cell<usize>,
@@ -85,13 +101,13 @@ impl Mono {
                 self.cache.borrow_mut().insert(k, Entry::Refused(body.clone()));
                 None
             }
-            Ok(b) => match self.manifest.get(&wat_hash(&b.wat)) {
+            Ok(b) => match self.find(&b.wat) {
                 None => {
                     self.missing.set(self.missing.get() + 1);
                     self.cache.borrow_mut().insert(k, Entry::Refused(body.clone()));
                     None
                 }
-                Some(&id) => {
+                Some(id) => {
                     self.found.set(self.found.get() + 1);
                     host().stats.compiled += 1;
                     let m = Rc::new(b.meta);
@@ -102,6 +118,31 @@ impl Mono {
         };
         COMPILE_US.with(|c| c.set(c.get() + t0.elapsed().as_micros() as u64));
         r
+    }
+
+    /// a body's id: in the manifest, else (dynamic linking) one linked before with the same text, else linked now
+    fn find(&self, wat: &str) -> Option<i32> {
+        let h = wat_hash(wat);
+        if let Some(&id) = self.manifest.get(&h) {
+            return Some(id);
+        }
+        if !self.dynlink {
+            return None;
+        }
+        if let Some(&id) = self.by_hash.borrow().get(&h) {
+            self.reused.set(self.reused.get() + 1);
+            return Some(id);
+        }
+        let t0 = std::time::Instant::now();
+        // safety: the host reads `len` bytes at `text` before it returns
+        let id = unsafe { jit_compile(wat.as_ptr(), wat.len()) };
+        self.link_us.set(self.link_us.get() + t0.elapsed().as_micros() as u64);
+        if id < 0 {
+            return None;
+        }
+        self.linked.set(self.linked.get() + 1);
+        self.by_hash.borrow_mut().insert(h, id);
+        Some(id)
     }
 
     /// run body `id` in a frame of its own, as mixed_run's run_in does
@@ -354,7 +395,13 @@ fn main() {
             };
             (prog, files)
         }
-        None => panic!("usage: fumola-mono eval <program> -i <files...>"),
+        None => panic!("usage: fumola-mono eval <program> -i <files...> [--edit <file> <from> <to>]"),
+    };
+    // (^ticket(1007)) --edit <file> <from> <to>: after the program runs, the module <file> is edited (each <from>
+    // replaced by <to>) and the same program runs again in this process, with the bodies compiled so far
+    let (files, edit) = match files.iter().position(|a| a == "--edit") {
+        Some(j) => (files[..j].to_vec(), Some((files[j + 1].clone(), files[j + 2].clone(), files[j + 3].clone()))),
+        None => (files, None),
     };
     let mut h = Box::new(MHost::new());
     unsafe { HOST = &mut *h };
@@ -370,35 +417,65 @@ fn main() {
     let jit = std::env::var("FUMOLA_JIT").map(|v| v != "0").unwrap_or(true);
     let mono = if jit {
         let path = std::env::var("FUMOLA_MONO_MANIFEST").unwrap_or_else(|_| "manifest.txt".into());
-        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("the manifest {}: {}", path, e));
+        let text = if std::env::var("FUMOLA_MONO_DYN").map(|v| v != "0").unwrap_or(false) && std::fs::metadata(&path).is_err() {
+            String::new()
+        } else {
+            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("the manifest {}: {}", path, e))
+        };
         let manifest = text.lines().enumerate().filter_map(|(i, l)| u64::from_str_radix(l.trim(), 16).ok().map(|h| (h, i as i32))).collect();
-        let m = Rc::new(Mono { manifest, cache: RefCell::new(HashMap::new()), found: Default::default(), missing: Default::default() });
+        let dynlink = std::env::var("FUMOLA_MONO_DYN").map(|v| v != "0").unwrap_or(false);
+        let m = Rc::new(Mono { manifest, dynlink, by_hash: Default::default(), linked: Default::default(), reused: Default::default(), link_us: Default::default(),
+                               cache: RefCell::new(HashMap::new()), found: Default::default(), missing: Default::default() });
         unsafe { MONO = Rc::as_ptr(&m) };
         fumola_semantics::vm_jit::install(Some(m.clone()));
         Some(m)
     } else {
         None
     };
-    let t0 = std::time::Instant::now();
-    let r = state.eval(&prog);
-    let dt = t0.elapsed();
-    fumola_semantics::vm_jit::install(None);
-    match r {
-        Ok(v) => {
-            use fumola_semantics::format::ToDoc;
-            for line in state.semantic_state.debug_print_out.iter() {
-                println!("{}", line.text.to_string())
+    let report = |m: &Option<Rc<Mono>>, label: &str, dt: std::time::Duration| {
+        if let Some(m) = m {
+            let st = &host().stats;
+            eprintln!("{} found {} missing {} runs {} delegations {} calls {} direct {} entries {} apush {} in_place {} linked {} reused {} link_ms {:.1} in {:.1} ms",
+                      label, m.found.get(), m.missing.get(), st.runs, st.delegations, st.calls, st.direct, st.entries, st.apush, st.apush_in_place,
+                      m.linked.get(), m.reused.get(), m.link_us.get() as f64 / 1e3, dt.as_secs_f64() * 1e3);
+        }
+    };
+    let run = |state: &mut fumola::state::State| {
+        let t0 = std::time::Instant::now();
+        let r = state.eval(&prog);
+        let dt = t0.elapsed();
+        match r {
+            Ok(v) => {
+                use fumola_semantics::format::ToDoc;
+                for line in state.semantic_state.debug_print_out.iter() {
+                    println!("{}", line.text.to_string())
+                }
+                state.semantic_state.debug_print_out.clear();
+                println!("{}", fumola_semantics::format::format_(v.doc(), 80))
             }
-            println!("{}", fumola_semantics::format::format_(v.doc(), 80))
+            Err(e) => {
+                println!("Error: {:?}", e);
+                std::process::exit(1)
+            }
         }
-        Err(e) => {
-            println!("Error: {:?}", e);
-            std::process::exit(1)
+        dt
+    };
+    let dt = run(&mut state);
+    report(&mono, "MONO", dt);
+    if let Some((file, from, to)) = edit {
+        let src = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {}", file, e));
+        assert!(src.contains(&from), "--edit: {} does not contain {:?}", file, from);
+        let edited = src.replace(&from, &to);
+        state.set_module(None, file.clone(), &edited).unwrap_or_else(|e| panic!("{} edited: {:?}", file, e));
+        if let Some(m) = &mono {
+            m.linked.set(0);
+            m.reused.set(0);
+            m.link_us.set(0);
+            m.found.set(0);
+            m.missing.set(0);
         }
+        let dt = run(&mut state);
+        report(&mono, "MONO_EDITED", dt);
     }
-    if let Some(m) = mono {
-        let st = &host().stats;
-        eprintln!("MONO found {} missing {} runs {} delegations {} calls {} direct {} entries {} apush {} in_place {} in {:.1} ms",
-                  m.found.get(), m.missing.get(), st.runs, st.delegations, st.calls, st.direct, st.entries, st.apush, st.apush_in_place, dt.as_secs_f64() * 1e3);
-    }
+    fumola_semantics::vm_jit::install(None);
 }

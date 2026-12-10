@@ -35,7 +35,9 @@ def code(i):
 s = f"(block $L0 (br_table {' '.join(f'$L{i}' for i in range(n))} $default (local.get $id)))" + code(0)
 for i in range(1, n):
     s = f"(block $L{i} {s})" + code(i)
-disp = f'(module\n{imps}  (func (export "jit_run") (param $id i32) (param $has i32) (param $a i64) (result i64)\n    (block $default {s}) unreachable))\n'
+# (^ticket(1007)) the runtime also imports jit_compile, for dynamic linking; linked ahead of time, nothing is compiled
+disp = (f'(module\n{imps}  (func (export "jit_run") (param $id i32) (param $has i32) (param $a i64) (result i64)\n    (block $default {s}) unreachable)\n'
+        '  (func (export "jit_compile") (param i32 i32) (result i32) (i32.const -1)))\n')
 open(os.path.join(OUT, "dispatcher.wat"), "w").write(disp)
 run("wasm-as", *FEAT, os.path.join(OUT, "dispatcher.wat"), "-o", os.path.join(OUT, "dispatcher.wasm"))
 merge += [os.path.join(OUT, "dispatcher.wasm"), "jitbodies"]
