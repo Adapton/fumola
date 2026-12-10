@@ -224,8 +224,16 @@ pub extern "C" fn fumola_push(b: i64, v: i64) -> i64 {
 pub extern "C" fn fumola_finish(b: i64) -> i64 {
     op_finish(&mut MonoCx, b)
 }
+// step 6: a tuple's field, as fumola_index
 #[no_mangle]
 pub extern "C" fn fumola_proj(t: i64, k: i32) -> i64 {
+    if let Some(w) = host().proj_fast(t, k) {
+        return w;
+    }
+    proj_slow(t, k)
+}
+#[inline(never)]
+fn proj_slow(t: i64, k: i32) -> i64 {
     ok(op_proj(&mut MonoCx, t, k))
 }
 // step 5: the fast path inline here, the general path out of line, so wasm-opt can inline this export into the bodies
@@ -317,6 +325,13 @@ pub extern "C" fn fumola_isopt(a: i64) -> i32 {
 }
 #[no_mangle]
 pub extern "C" fn fumola_unopt(a: i64) -> i64 {
+    if let Some(w) = host().unopt_fast(a) {
+        return w;
+    }
+    unopt_slow(a)
+}
+#[inline(never)]
+fn unopt_slow(a: i64) -> i64 {
     ok(op_unopt(&mut MonoCx, a))
 }
 #[no_mangle]

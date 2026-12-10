@@ -321,7 +321,12 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<MHost>> {
     l.func_wrap("fumola", "array", |mut c: Caller<'_, MHost>| -> i64 { op_array(&mut c) })?;
     l.func_wrap("fumola", "push", |mut c: Caller<'_, MHost>, b: i64, v: i64| -> wasmtime::Result<i64> { op_push(&mut c, b, v) })?;
     l.func_wrap("fumola", "finish", |mut c: Caller<'_, MHost>, b: i64| -> i64 { op_finish(&mut c, b) })?;
-    l.func_wrap("fumola", "proj", |mut c: Caller<'_, MHost>, t: i64, k: i32| -> wasmtime::Result<i64> { op_proj(&mut c, t, k) })?;
+    l.func_wrap("fumola", "proj", |mut c: Caller<'_, MHost>, t: i64, k: i32| -> wasmtime::Result<i64> {
+        if let Some(w) = c.data().proj_fast(t, k) {
+            return Ok(w);
+        }
+        op_proj(&mut c, t, k)
+    })?;
     l.func_wrap("fumola", "index", |mut c: Caller<'_, MHost>, a: i64, i: i64| -> wasmtime::Result<i64> {
         if let Some(w) = c.data().index_fast(a, i) {
             return Ok(w);
@@ -350,7 +355,12 @@ fn linker(engine: &Engine) -> wasmtime::Result<Linker<MHost>> {
     l.func_wrap("fumola", "apush", |mut c: Caller<'_, MHost>, a: i64, v: i64| -> wasmtime::Result<i64> { op_apush(&mut c, a, v) })?;
     l.func_wrap("fumola", "isnull", |mut c: Caller<'_, MHost>, a: i64| -> i32 { op_isnull(&mut c, a) })?;
     l.func_wrap("fumola", "isopt", |mut c: Caller<'_, MHost>, a: i64| -> i32 { op_isopt(&mut c, a) })?;
-    l.func_wrap("fumola", "unopt", |mut c: Caller<'_, MHost>, a: i64| -> wasmtime::Result<i64> { op_unopt(&mut c, a) })?;
+    l.func_wrap("fumola", "unopt", |mut c: Caller<'_, MHost>, a: i64| -> wasmtime::Result<i64> {
+        if let Some(w) = c.data().unopt_fast(a) {
+            return Ok(w);
+        }
+        op_unopt(&mut c, a)
+    })?;
     l.func_wrap("fumola", "primcall", |mut c: Caller<'_, MHost>, k: i32, a: i64| -> wasmtime::Result<i64> { op_primcall(&mut c, k, a) })?;
     l.func_wrap("fumola", "opt", |mut c: Caller<'_, MHost>, a: i64| -> i64 { op_opt(&mut c, a) })?;
     Ok(l)

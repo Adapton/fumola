@@ -157,6 +157,29 @@ impl MHost {
             _ => None,
         }
     }
+    /// Step 6 (rung 3 step 2, tuples inline): a tuple's field read as `index_fast` reads an element: the fields sit
+    /// inside the tuple's value (up to four), so in the monolith this is a tag test, a length test and a load.
+    #[inline(always)]
+    pub fn proj_fast(&self, t: i64, k: i32) -> Option<i64> {
+        if t & 1 == 1 || crate::mixed::steps() < 6 || prof::on() {
+            return None;
+        }
+        match self.val(t) {
+            Value::Tuple(vs) => vs.get(k as usize).map(Self::word_of),
+            _ => None,
+        }
+    }
+    /// Step 6: an option's content, as `proj_fast`
+    #[inline(always)]
+    pub fn unopt_fast(&self, a: i64) -> Option<i64> {
+        if a & 1 == 1 || a <= 4 || crate::mixed::steps() < 6 || prof::on() {
+            return None;
+        }
+        match self.val(a) {
+            Value::Option(v) => Some(Self::word_of(v)),
+            _ => None,
+        }
+    }
     /// whether a word is a borrowed address
     pub fn is_ptr(w: i64) -> bool {
         w & 3 == 2 && w != 2

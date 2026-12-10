@@ -19,7 +19,9 @@ VARIANTS = {"native_mixed": ([NATIVE], {"FUMOLA_JIT": "1", "FUMOLA_JIT_STEPS": "
             "wasm_interp": (wasm("mono.wasm", 0), {}),
             "mono": (wasm("mono.wasm", 1), {}), "mono_O3": (wasm("mono-O3.wasm", 1, 4), {}), "mono_O3_s3": (wasm("mono-O3.wasm", 1, 3), {}),
             # (rung 3 step 2: step 5, the inlinable fast path for an array's element and size)
-            "native_s5": ([NATIVE], {"FUMOLA_JIT": "1", "FUMOLA_JIT_STEPS": "5"}), "mono_O3_s5": (wasm("mono-O3.wasm", 1, 5), {})}
+            "native_s5": ([NATIVE], {"FUMOLA_JIT": "1", "FUMOLA_JIT_STEPS": "5"}), "mono_O3_s5": (wasm("mono-O3.wasm", 1, 5), {}),
+            # (step 6: the same for a tuple's field and an option's content)
+            "native_s6": ([NATIVE], {"FUMOLA_JIT": "1", "FUMOLA_JIT_STEPS": "6"}), "mono_O3_s6": (wasm("mono-O3.wasm", 1, 6), {})}
 # (rung 3 step 2, the fixed layout for arrays: OLD_NATIVE and OLD_OUT name the builds from before it, timed in the same
 # job; ONLY limits the variants; interp_* is the native interpreter, FUMOLA_JIT=0, to 10,000 elements)
 if os.environ.get("OLD_NATIVE"):

@@ -8,21 +8,24 @@ name: A fixed layout, against the commit before it (one runner)
 #
 # Then tuples (exp/1004-tuples): a tuple's fields in the same layout (Value::Tuple(Arr)), against 89c9a0c, the arrays alone.
 # Then (exp/1004-tuples-inline) a tuple's fields inline in the value, up to four (SmallVec), against 89c9a0c.
+# Then (exp/1004-direct-reads) step 6, a tuple's field and an option's content on the inlinable fast path, against
+# step 5 in the same builds (FUMOLA_JIT_STEPS), old = 64a19c6 (tuples inline) for the record.
 on:
   push:
     branches: [ "exp/1004-*" ]
     paths:
       - "crates/fumola_semantics/src/lib/arr.rs"
       - "crates/fumola_semantics/src/lib/value.rs"
+      - "crates/fumola_jit/src/mixed_core.rs"
       - ".github/workflows/layout.yml"
   workflow_dispatch:
     inputs:
       old:
         description: "the commit before the change"
-        default: "89c9a0cfd238758b02d518bb012c77b3acff8412"
+        default: "64a19c6c520a81e6b10ae52c9c926adb5277995e"
 
 env:
-  OLD: ${{ github.event.inputs.old || '89c9a0cfd238758b02d518bb012c77b3acff8412' }}
+  OLD: ${{ github.event.inputs.old || '64a19c6c520a81e6b10ae52c9c926adb5277995e' }}
   SIZES: "500:9 1000:10 10000:6,14 50000:10,18 100000:10,18"
 
 jobs:
@@ -83,7 +86,7 @@ jobs:
           set -o pipefail
           ulimit -s unlimited
           lscpu | grep -E 'Model name|^CPU\(s\)' || true
-          OLD_NATIVE=old/target/release/fumola-mixed OLD_OUT=mono-out-old ONLY=native_mixed,native_old,native_s5,interp,interp_old,mono_O3,mono_O3_old,mono_O3_s5 \
+          OLD_NATIVE=old/target/release/fumola-mixed OLD_OUT=mono-out-old ONLY=native_mixed,native_s5,native_s6,mono_O3,mono_O3_s5,mono_O3_s6 \
             ROUNDS=3 COUNT=30 timeout 12000 python3 tools/mono-bench.py target/release/fumola-mixed mono-out $SIZES 2>&1 | tee layout.txt
       - uses: actions/upload-artifact@v4
         if: always()
