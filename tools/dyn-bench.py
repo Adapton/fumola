@@ -16,9 +16,13 @@ ROUNDS = int(os.environ.get("ROUNDS", "3"))
 NODE = ["node", os.path.join(HERE, "mono-dyn.mjs"), WASM]  # (the runtime runs in a worker, with a large stack)
 MS = "fumola/examples/mergeSort/mergeSort.fumola"
 CASES = [
-    ("size 23 to 24", "exampleMergeSort", "generateSceneFullDemand(10, 23, null)", "generateSceneFullDemand(10, 24, null)"),
-    ("removed cell 13 to 14", "examplePairMergeSortTypicalCell", "let removed = 13;", "let removed = 14;"),
-    ("removed cell 3 (the root) to 4", "examplePairMergeSortRootCell", "let removed = 3;", "let removed = 4;"),
+    # (the tiny examples: one element a node, under a second of work)
+    ("tiny: size 23 to 24", "exampleMergeSort", "generateSceneFullDemand(10, 23, null)", "generateSceneFullDemand(10, 24, null)"),
+    ("tiny: removed cell 13 to 14", "examplePairMergeSortTypicalCell", "let removed = 13;", "let removed = 14;"),
+    # (Matthew, 2026-12-10: with chunking and larger inputs) report 87's chunked sort, called from mergeSort.fumola
+    ("chunked: size 1,000 to 1,001, K = 6", "chunkedSort1000", "chunkedSort(10, 1000, 6, null)", "chunkedSort(10, 1001, 6, null)"),
+    ("chunked: size 10,000 to 10,001, K = 9", "chunkedSort10000", "chunkedSort(10, 10000, 9, null)", "chunkedSort(10, 10001, 9, null)"),
+    ("chunked: removed element 4,321 to 4,322 of 10,000, K = 9", "chunkedRemove10000", "chunkedSort(10, 10000, 9, ?4321)", "chunkedSort(10, 10000, 9, ?4322)"),
 ]
 VARIANTS = {"interp": {"FUMOLA_JIT": "0", "MONO_DYN_STACK_MB": "64"}, "dyn": {"FUMOLA_JIT": "1", "FUMOLA_MONO_DYN": "1", "MONO_DYN_STACK_MB": "64"}}
 def program(fn):

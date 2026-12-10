@@ -503,6 +503,30 @@ module {
         report(outputs);
 
         return outputs
-    }
+    };
+
+    // (^ticket(1007), Matthew 2026-12-10: the browser's examples with chunking and larger inputs) the chunked merge sort
+    // of report 87: the input a level tree over chunks cut by the elements' symbols (Seq.chunkInput, level k), each chunk
+    // sorted by one call to Rust's sort, the chunks merged as streams, and the output a level tree too, so demanding it
+    // is incremental. `removed`, when given, takes that element out before the sort, as an edit would. The answer is the
+    // number of cells in the sorted output, which the caller can check. Run twice in one session, with one constant of
+    // the caller changed (the size by one, or which element is removed), the second run repairs the first run's DCG.
+    public func chunkedSort(seed : Nat, size : Nat, k : Nat, removed : ?Nat) : Nat {
+        Seq.setStickyLevel(k + 3);
+        let raw = R.generateRandomInput(seed, size);
+        let array = Seq.stickyInput(raw);
+        let chunks = Seq.chunkInput(array, k);
+        let head = do within space `chunkedInput { `chunkedHead := List.fromIter(chunks.vals()) };
+        switch removed { case (?r) { Seq.chunkRemove(head, Seq.stickySymbol(raw[r].0)) }; case null {} };
+        let tree_ = `ChunkedTree := thunk { do within space `chunkedTree { Seq.fromList(@(head)) } };
+        let sorted_ = `ChunkedSorted := thunk { do within space `chunkedMergeSort { Seq.chunkTreeSort_(force tree_, k) } };
+        let out_ = `ChunkedOutput := thunk { do within space `chunkedOutputTree { Seq.chunkStreamTree(force (force sorted_)) } };
+        let _ = force out_;
+        Seq.chunkStreamCells(force (force sorted_), 0)
+    };
+    // the callers an edit changes, one constant each (the size, or the element removed)
+    public func chunkedSort1000() : Nat { chunkedSort(10, 1000, 6, null) };
+    public func chunkedSort10000() : Nat { chunkedSort(10, 10000, 9, null) };
+    public func chunkedRemove10000() : Nat { chunkedSort(10, 10000, 9, ?4321) };
 }
  
