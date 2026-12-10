@@ -44,14 +44,24 @@ jobs:
         run: cd tools && npm install --no-audit --no-fund
       - name: The runtime as Wasm, its operations exported
         run: RUSTFLAGS="-Zexport-executable-symbols -C link-arg=-zstack-size=536870912" cargo build --release -p fumola_mono --target wasm32-wasip1
-      - name: Smoke test, one example, linked as it runs
+      - name: Diagnose, interpreted and linked, at three stacks
         run: |
           ulimit -s unlimited
           MODS=$(find fumola -name '*.fumola' | sort)
           P='import MS "fumola/examples/mergeSort/mergeSort";
           do { let t0 = prim "clockMicros" (); let _ = MS.exampleMergeSort(); let t1 = prim "clockMicros" (); "example_us " # debug_show (t1 - t0) }'
-          FUMOLA_JIT=1 FUMOLA_MONO_DYN=1 FUMOLA_MONO_DYN_VERBOSE=1 node tools/mono-dyn.mjs target/wasm32-wasip1/release/fumola-mono.wasm \
-            --log-warn eval "$P" -i $MODS --edit fumola/examples/mergeSort/mergeSort.fumola "generateSceneFullDemand(10, 23, null)" "generateSceneFullDemand(10, 24, null)"
+          W=target/wasm32-wasip1/release/fumola-mono.wasm
+          ls -la $W
+          for jit in 0 1; do for mb in 64 256 1024; do
+            echo "=== FUMOLA_JIT=$jit stack ${mb} MB"
+            MONO_DYN_STACK_MB=$mb FUMOLA_JIT=$jit FUMOLA_MONO_DYN=1 FUMOLA_MONO_DYN_VERBOSE=1 timeout 600 node tools/mono-dyn.mjs $W --log-warn eval "$P" -i $MODS 2>&1 | tail -8
+            echo "exit ${PIPESTATUS[0]}"
+          done; done
+          echo "=== a trivial program, interpreted, 256 MB"
+          MONO_DYN_STACK_MB=256 FUMOLA_JIT=0 timeout 120 node tools/mono-dyn.mjs $W --log-warn eval "1 + 2" 2>&1 | tail -5; echo "exit ${PIPESTATUS[0]}"
+          echo "=== the same runtime under wasmtime, interpreted"
+          curl -sSL https://github.com/bytecodealliance/wasmtime/releases/download/v25.0.3/wasmtime-v25.0.3-x86_64-linux.tar.xz | tar xJ
+          FUMOLA_JIT=0 ./wasmtime-v25.0.3-x86_64-linux/wasmtime run --dir=. -W max-wasm-stack=536870912 --env FUMOLA_JIT=0 $W --log-warn eval "1 + 2" 2>&1 | tail -5; echo "exit ${PIPESTATUS[0]}"
       - name: The edits, linked against interpreted, rounds interleaved
         run: |
           set -o pipefail
