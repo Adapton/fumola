@@ -44,32 +44,16 @@ jobs:
         run: cd tools && npm install --no-audit --no-fund
       - name: The runtime as Wasm, its operations exported
         run: RUSTFLAGS="-Zexport-executable-symbols -C link-arg=-zstack-size=536870912" cargo build --release -p fumola_mono --target wasm32-wasip1
-      - name: Diagnose, interpreted and linked, at three stacks
+      - name: Smoke test, one example edited, linked as it runs (the JS system interface)
         run: |
           MODS=$(find fumola -name '*.fumola' | sort)
           P='import MS "fumola/examples/mergeSort/mergeSort";
           do { let t0 = prim "clockMicros" (); let _ = MS.exampleMergeSort(); let t1 = prim "clockMicros" (); "example_us " # debug_show (t1 - t0) }'
-          W=target/wasm32-wasip1/release/fumola-mono.wasm
-          ls -la $W
-          echo "ulimit -s: $(ulimit -s)"
-          set +e
-          echo "=== the example with the edit, the JS shim, linked: the whole output"
-          MONO_DYN_STACK_MB=64 FUMOLA_JIT=1 FUMOLA_MONO_DYN=1 FUMOLA_MONO_DYN_VERBOSE=1 timeout 600 node tools/mono-dyn.mjs $W --log-warn eval "$P" -i $MODS --edit fumola/examples/mergeSort/mergeSort.fumola "generateSceneFullDemand(10, 23, null)" "generateSceneFullDemand(10, 24, null)" 2>&1 | grep -v "ExperimentalWarning\|trace-warnings" | head -30; echo "exit ${PIPESTATUS[0]}"
-          echo "=== the example with the edit, the JS shim, interpreted: the whole output"
-          MONO_DYN_STACK_MB=64 FUMOLA_JIT=0 timeout 600 node tools/mono-dyn.mjs $W --log-warn eval "$P" -i $MODS --edit fumola/examples/mergeSort/mergeSort.fumola "generateSceneFullDemand(10, 23, null)" "generateSceneFullDemand(10, 24, null)" 2>&1 | grep -v "ExperimentalWarning\|trace-warnings" | head -30; echo "exit ${PIPESTATUS[0]}"
-          echo "=== the same edit, natively (fumola-mono's --edit is the monolith's; the native hybrid has none): skipped"
-          echo "=== 3. the example under wasmtime, interpreted"
-          curl -sSL https://github.com/bytecodealliance/wasmtime/releases/download/v25.0.3/wasmtime-v25.0.3-x86_64-linux.tar.xz | tar xJ
-          for ss in 8000 60000 524288; do
-            echo "--- max-wasm-stack ${ss} KB"
-            timeout 600 ./wasmtime-v25.0.3-x86_64-linux/wasmtime run -W unknown-imports-trap=y -W max-wasm-stack=$((ss * 1024)) --dir=. --env FUMOLA_JIT=0 $W --log-warn eval "$P" -i $MODS 2>&1 | tail -3; echo "exit ${PIPESTATUS[0]}"
-          done
-          exit 0
+          MONO_DYN_STACK_MB=64 FUMOLA_JIT=1 FUMOLA_MONO_DYN=1 FUMOLA_MONO_DYN_VERBOSE=1 timeout 600 node tools/mono-dyn.mjs target/wasm32-wasip1/release/fumola-mono.wasm \
+            --log-warn eval "$P" -i $MODS --edit fumola/examples/mergeSort/mergeSort.fumola "generateSceneFullDemand(10, 23, null)" "generateSceneFullDemand(10, 24, null)" 2>&1 | grep -v "^wasi: "
       - name: The edits, linked against interpreted, rounds interleaved
-        if: false
         run: |
           set -o pipefail
-          ulimit -s unlimited
           lscpu | grep -E 'Model name|^CPU\(s\)' || true
           node --version
           ROUNDS=5 timeout 12000 python3 tools/dyn-bench.py target/wasm32-wasip1/release/fumola-mono.wasm 2>&1 | tee dynlink.txt

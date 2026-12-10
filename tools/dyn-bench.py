@@ -20,7 +20,7 @@ CASES = [
     ("removed cell 13 to 14", "examplePairMergeSortTypicalCell", "let removed = 13;", "let removed = 14;"),
     ("removed cell 3 (the root) to 4", "examplePairMergeSortRootCell", "let removed = 3;", "let removed = 4;"),
 ]
-VARIANTS = {"interp": {"FUMOLA_JIT": "0"}, "dyn": {"FUMOLA_JIT": "1", "FUMOLA_MONO_DYN": "1"}}
+VARIANTS = {"interp": {"FUMOLA_JIT": "0", "MONO_DYN_STACK_MB": "64"}, "dyn": {"FUMOLA_JIT": "1", "FUMOLA_MONO_DYN": "1", "MONO_DYN_STACK_MB": "64"}}
 def program(fn):
     return (f'import MS "fumola/examples/mergeSort/mergeSort";\n'
             f'do {{ let t0 = prim "clockMicros" (); let _ = MS.{fn}(); let t1 = prim "clockMicros" (); "example_us " # debug_show (t1 - t0) }}')
