@@ -60,7 +60,8 @@ def child():
         except (ValueError, OSError): pass
     if a.nice: os.nice(10)
 
-ENV = dict(os.environ, RUST_MIN_STACK="1073741824", FUMOLA_PERF="1", SHAPE="balanced", CMP="nat")
+# (report 92, appendix B) the sticky level at K + 8, as the report's sweeps run, so a level demand reaches more than three sizes
+ENV = dict(os.environ, RUST_MIN_STACK="1073741824", FUMOLA_PERF="1", SHAPE="balanced", CMP="nat", STICKY_ABOVE=os.environ.get("STICKY_ABOVE", "8"))
 
 def run_to(path, cmd, env, append=False):
     t = time.time()
@@ -90,10 +91,10 @@ if not a.render_only:
     # the bench programs the page lists, as generated
     gen = lambda env, args, name: open(os.path.join(DATA, name), "w").write(subprocess.run(
         [sys.executable, "tools/cmp-sweep.py", "inductive", str(N), *args, "at:3,77"], cwd=ROOT, env=dict(ENV, **env), capture_output=True, text=True, check=True).stdout)
-    gen({"FRAC": "frac:0.25", "STICKY": "15"}, ["12"], "bench-k12-frac0.25.fumola")
-    gen({"COMPOUND": "1", "FRAC": "frac:0.25", "STICKY": "11"}, ["8"], "bench-mem-k8-frac0.25.fumola")
-    gen({"MIN": "1", "STICKY": "11"}, ["8"], "bench-min-k8.fumola")
-    gen({"COMPOUND": "1", "ARM": "plain", "STICKY": "11"}, ["8"], "bench-mem-plain.fumola")
+    gen({"FRAC": "frac:0.25", "STICKY": "20"}, ["12"], "bench-k12-frac0.25.fumola")
+    gen({"COMPOUND": "1", "FRAC": "frac:0.25", "STICKY": "16"}, ["8"], "bench-mem-k8-frac0.25.fumola")
+    gen({"MIN": "1", "STICKY": "16"}, ["8"], "bench-min-k8.fumola")
+    gen({"COMPOUND": "1", "ARM": "plain", "STICKY": "16"}, ["8"], "bench-mem-plain.fumola")
     if "demand" not in SKIP:
         for k in KS:
             path = os.path.join(DATA, f"report92-k{k}.jsonl"); open(path, "w").close()
