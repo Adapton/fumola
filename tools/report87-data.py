@@ -48,7 +48,7 @@ for spec in sys.argv[2:]:
     size, ks = spec.split(":")
     size = int(size); SIZES_SEEN.append(size)
     # chunk levels: "lo-hi", or a list "6,8,10" (for the largest sizes, the levels near the good ones)
-    levels = [int(x) for x in ks.split(",")] if "," in ks else list(range(int(ks.split("-")[0]), int(ks.split("-")[1]) + 1))
+    levels = [int(x) for x in ks.split(",")] if "," in ks or "-" not in ks else list(range(int(ks.split("-")[0]), int(ks.split("-")[1]) + 1))
     modes = (("compiled", "1"),) if only == "compiled" else (("interp", "0"), ("compiled", "1"))
     for k in levels:
         which = "at:" + ",".join(map(str, sorted(random.Random(7).sample(range(1, size), COUNT))))
