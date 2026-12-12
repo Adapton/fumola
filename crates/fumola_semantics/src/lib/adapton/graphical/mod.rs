@@ -367,14 +367,31 @@ impl Node {
     }
 }
 
+/// Whether the graph keeps its `History` (every event, node version and edge, an output only, used by no algorithm):
+/// on unless FUMOLA_ADAPTON_HISTORY=0, read once. Off, a long run's memory is the graph's, not its log's (^report(92)).
+fn history_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("FUMOLA_ADAPTON_HISTORY")
+            .map(|v| v != "0")
+            .unwrap_or(true)
+    })
+}
+
 impl GraphicalState {
     fn extend_history_with_event(&mut self, ev: Event) {
+        if !history_on() {
+            return;
+        }
         self.history.events.push_back(EventHistoryItem {
             meta_time: self.meta_time.clone(),
             event: ev,
         });
     }
     fn extend_history_with_node_update(&mut self, node_id: NodeId, node: Node) {
+        if !history_on() {
+            return;
+        }
         self.history.nodes.push_back(NodeHistoryItem {
             meta_time: self.meta_time.clone(),
             node_id,
@@ -382,6 +399,9 @@ impl GraphicalState {
         });
     }
     fn extend_history_with_edge_update(&mut self, edge_id: EdgeId) -> Res<()> {
+        if !history_on() {
+            return Ok(());
+        }
         let edge = self
             .edges
             .get(&edge_id)
@@ -486,11 +506,13 @@ impl GraphicalState {
             // Every edge is made aligned: it records what it observed just now.
             status: Align::Aligned,
         };
-        self.history.edges.push_back(EdgeHistoryItem {
-            meta_time: self.meta_time.clone(),
-            edge_id: id.clone(),
-            edge: edge.clone(),
-        });
+        if history_on() {
+            self.history.edges.push_back(EdgeHistoryItem {
+                meta_time: self.meta_time.clone(),
+                edge_id: id.clone(),
+                edge: edge.clone(),
+            });
+        }
         self.edges.insert(id.clone(), edge);
         Ok(id)
     }
@@ -695,11 +717,13 @@ impl GraphicalState {
             Align::Aligned => Event::EdgeAligned(edge_id.clone()),
         };
         self.extend_history_with_event(event);
-        self.history.edges.push_back(EdgeHistoryItem {
-            meta_time: self.meta_time.clone(),
-            edge_id: edge_id.clone(),
-            edge,
-        });
+        if history_on() {
+            self.history.edges.push_back(EdgeHistoryItem {
+                meta_time: self.meta_time.clone(),
+                edge_id: edge_id.clone(),
+                edge,
+            });
+        }
     }
 
     /// Take an edge out of the live graph -- `edges` and the readers index -- leaving it in

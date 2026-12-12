@@ -42,6 +42,8 @@ jobs:
       - name: Smoke (300 elements, demand 100 and all, both modes)
         env:
           RUST_MIN_STACK: "1073741824"
+          # (Matthew, 2026-12-12: "we should be running with no history --- that's a huge overhead")
+          FUMOLA_ADAPTON_HISTORY: "0"
         run: |
           ulimit -s unlimited
           for d in 100 300; do
@@ -54,6 +56,8 @@ jobs:
       - name: The sweep
         env:
           RUST_MIN_STACK: "1073741824"
+          # (Matthew, 2026-12-12: "we should be running with no history --- that's a huge overhead")
+          FUMOLA_ADAPTON_HISTORY: "0"
         run: |
           set -o pipefail
           lscpu | grep -E 'Model name|^CPU\(s\)' || true

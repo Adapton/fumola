@@ -739,6 +739,17 @@ fn clock_micros() -> u64 {
 
 /// The process's resident memory now, in KiB, from /proc/self/statm (its second field, pages); 0 where it cannot be read.
 pub fn rss_kb() -> u64 {
+    // (^report(92), fair to every approach) memory freed but kept by the allocator handed back first, so the reading
+    // is what is live, not what glibc held on to
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        extern "C" {
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        unsafe {
+            malloc_trim(0);
+        }
+    }
     #[cfg(not(target_arch = "wasm32"))]
     {
         if let Ok(s) = std::fs::read_to_string("/proc/self/statm") {
