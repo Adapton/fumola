@@ -6,6 +6,10 @@ name: Report 92's least-element sweep
 # also times the plain merge sort and a plain scan for the least, from scratch. Compare with demand-sweep.yml's d = 1.
 on:
   workflow_dispatch:
+    inputs:
+      n:
+        description: 'elements (report 92: 50000; report 93: 100000)'
+        default: '50000'
   push:
     branches: [ "exp/1017-*" ]
     paths:
@@ -57,7 +61,7 @@ jobs:
         run: |
           set -o pipefail
           ulimit -s unlimited
-          MIN=1 SWEEP_GEN=cmp-sweep.py SHAPE=balanced CMP=nat ROUNDS=3 COUNT=30 timeout 5000 python3 tools/report87-data.py target/release/fumola-mixed 50000:4,6,8,10,12@compiled 2>&1 | tee report92-min.jsonl
+          MIN=1 SWEEP_GEN=cmp-sweep.py SHAPE=balanced CMP=nat ROUNDS=3 COUNT=30 timeout 5000 python3 tools/report87-data.py target/release/fumola-mixed ${{ inputs.n || 50000 }}:4,6,8,10,12@compiled 2>&1 | tee report92-min.jsonl
       - uses: actions/upload-artifact@v4
         if: always()
         with:
