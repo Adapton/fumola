@@ -73,6 +73,7 @@ do {{
     sys.exit(0)
 print(f'''import A "fumola/system/adapton";
 import M "fumola/collections/levelTree";
+import P "fumola/collections/pureLevelTree";
 import List "fumola/collections/List";
 import R "fumola/collections/randomInput";
 import MS "fumola/examples/mergeSort/mergeSort";
@@ -113,13 +114,30 @@ do {{
   let tq0 = clock();
   let pm = plainMin(rawVals, 1, rawVals[0]);
   let tq1 = clock();
-  // (Matthew, 2026-12-12: "plain min, which does a direct bottom up recursion with no thunks") the least by recursion over
-  // halves, as the plain sort divides, no thunks, no graph: each half's least, then the lesser
-  func treeMin(a : [{TY}]) : {TY} {{
-    if (a.size() <= 1) a[0] else {{ let (l, r) = prim "arraySplitAt" (a, a.size() / 2); let x = treeMin(l); let y = treeMin(r); if (le(x, y)) x else y }}
+  // (Matthew, 2026-12-12: "plain min, which does a direct bottom up recursion with no thunks"; "we should use reduceUp
+  // over a levelTree") the same program with no graph: the input cut into the same chunks, a pure level tree over them
+  // built by fromList's rule (a chunk's symbol's level against its parent's), no cells, no thunks; then reduceUp's
+  // recursion by plain calls, a leaf's least by chunkMin and a node's by minOf2
+  func levelLte(level : Nat, parentLevel : ?Nat) : Bool {{ switch parentLevel {{ case null true; case (?q) level <= q }} }};
+  func pureRec(cs : [(Symbol, [(Symbol, {TY})])], i : Nat, left : P.LevelTree<[(Symbol, {TY})]>, parentLevel : ?Nat) : (P.LevelTree<[(Symbol, {TY})]>, Nat) {{
+    if (i >= cs.size()) (left, i) else {{
+      let symbol = cs[i].0;
+      let level = prim "symbolLevel" symbol;
+      if (levelLte(level, parentLevel)) {{
+        let (right, next) = pureRec(cs, i + 1, #element {{ symbol; element = cs[i].1 }}, ?level);
+        pureRec(cs, next, #binary {{ symbol; level; left; right }}, parentLevel)
+      }} else (left, i)
+    }}
   }};
+  func pureTree(cs : [(Symbol, [(Symbol, {TY})])]) : P.LevelTree<[(Symbol, {TY})]> {{
+    if (cs.size() == 0) #empty else pureRec(cs, 1, #element {{ symbol = cs[0].0; element = cs[0].1 }}, null).0
+  }};
+  func plainReduce(t : P.LevelTree<[(Symbol, {TY})]>) : ?{TY} {{
+    switch t {{ case (#empty) null; case (#element(e)) chunkMin(e.symbol, e.element); case (#binary(b)) minOf2(b.symbol, plainReduce(b.left), plainReduce(b.right)) }}
+  }};
+  func treeMin(a : [(Symbol, {TY})]) : {TY} {{ switch (plainReduce(pureTree(M.chunkInput(a, k)))) {{ case (?v) v; case null a[0].1 }} }};
   let tt0 = clock();
-  let ptm = treeMin(rawVals);
+  let ptm = treeMin(array);
   let tt1 = clock();
   let tp0 = clock();
   let plainSorted = plainSort(rawVals);
