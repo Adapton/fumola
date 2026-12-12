@@ -668,7 +668,10 @@ impl GraphicalState {
     fn insert_version(&mut self, pointer: &Pointer, time: &Time, node: Node) -> NodeId {
         let mut by_meta = HashMap::new();
         by_meta.insert(self.meta_time.clone(), node);
+        // (^ticket(1019); Matthew, 2026-12-12: "in performance mode, metaTimes shadow earlier ones for the same space-time
+        // coordinate") in the performance mode only the newest version is kept; else every version, unioned
         let by_time = match self.space_time.get(pointer) {
+            Some(by_time) if crate::vm_prim::perf_mode() => by_time.update(time.clone(), by_meta),
             Some(by_time) => by_time.update_with(time.clone(), by_meta, |old, new| old.union(new)),
             None => HashMap::new().update(time.clone(), by_meta),
         };
