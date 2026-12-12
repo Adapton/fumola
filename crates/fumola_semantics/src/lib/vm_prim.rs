@@ -747,7 +747,7 @@ pub fn rss_kb() -> u64 {
     // is what is live, not what glibc held on to
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
-        extern "C" {
+        unsafe extern "C" {
             fn malloc_trim(pad: usize) -> i32;
         }
         unsafe {
