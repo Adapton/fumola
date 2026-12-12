@@ -1,0 +1,61 @@
+name: Report 92's least-element sweep
+
+# ^report(92), ^ticket(1017); Matthew, 2026-12-12: "use reduceUp to find the min in the same levelTree that we are sorting"
+# and "compare using reduceUp more directly to find min vs using mergeSort with d = 1". cmp-sweep.py MIN=1: the least
+# element by M.reduceUp over the input's level tree of chunks, at 50k elements, nat, compiled, at several K; each run
+# also times the plain merge sort and a plain scan for the least, from scratch. Compare with demand-sweep.yml's d = 1.
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "exp/1017-*" ]
+    paths:
+      - "tools/cmp-sweep.py"
+      - ".github/workflows/min-sweep.yml"
+
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install latest nightly
+        uses: actions-rs/toolchain@v1
+        with:
+          toolchain: nightly
+          override: true
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: jit-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: jit-${{ runner.os }}-
+      - name: Build
+        run: cargo build --release -p fumola_jit --features run --bin fumola-mixed
+      - name: Smoke (300 elements, both modes)
+        env:
+          RUST_MIN_STACK: "1073741824"
+          # (Matthew, 2026-12-12: "Let's redo everything in report 92 once we have a performance mode for Fumola, with no history")
+          FUMOLA_PERF: "1"
+        run: |
+          ulimit -s unlimited
+          MIN=1 SHAPE=balanced CMP=nat STICKY=7 python3 tools/cmp-sweep.py inductive 300 4 at:3,77,298 > smoke.fumola
+          for j in 0 1; do
+            FUMOLA_JIT=$j target/release/fumola-mixed --log-warn eval "$(cat smoke.fumola)" -i $(find fumola -name '*.fumola' | sort) | tail -2 | tee smoke-$j.txt
+            grep -q ' chunks [0-9]' smoke-$j.txt && ! grep -q WRONG smoke-$j.txt
+          done
+      - name: The sweep
+        env:
+          RUST_MIN_STACK: "1073741824"
+          # (Matthew, 2026-12-12: "Let's redo everything in report 92 once we have a performance mode for Fumola, with no history")
+          FUMOLA_PERF: "1"
+        run: |
+          set -o pipefail
+          ulimit -s unlimited
+          MIN=1 SWEEP_GEN=cmp-sweep.py SHAPE=balanced CMP=nat ROUNDS=3 COUNT=30 timeout 5000 python3 tools/report87-data.py target/release/fumola-mixed 50000:4,6,8,10,12@compiled 2>&1 | tee report92-min.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: report92-min
+          path: report92-min.jsonl

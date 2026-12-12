@@ -44,18 +44,26 @@ jobs:
         run: cd tools && npm install --no-audit --no-fund
       - name: The runtime as Wasm, its operations exported
         run: RUSTFLAGS="-Zexport-executable-symbols -C link-arg=-zstack-size=536870912" cargo build --release -p fumola_mono --target wasm32-wasip1
-      - name: Smoke test, one example, linked as it runs
+      - name: Smoke test, one example edited, linked as it runs (the JS system interface)
         run: |
-          ulimit -s unlimited
           MODS=$(find fumola -name '*.fumola' | sort)
           P='import MS "fumola/examples/mergeSort/mergeSort";
           do { let t0 = prim "clockMicros" (); let _ = MS.exampleMergeSort(); let t1 = prim "clockMicros" (); "example_us " # debug_show (t1 - t0) }'
-          FUMOLA_JIT=1 FUMOLA_MONO_DYN=1 FUMOLA_MONO_DYN_VERBOSE=1 node tools/mono-dyn.mjs target/wasm32-wasip1/release/fumola-mono.wasm \
-            --log-warn eval "$P" -i $MODS --edit fumola/examples/mergeSort/mergeSort.fumola "generateSceneFullDemand(10, 23, null)" "generateSceneFullDemand(10, 24, null)"
+          MONO_DYN_STACK_MB=64 FUMOLA_JIT=1 FUMOLA_MONO_DYN=1 FUMOLA_MONO_DYN_VERBOSE=1 timeout 600 node tools/mono-dyn.mjs target/wasm32-wasip1/release/fumola-mono.wasm \
+            --log-warn eval "$P" -i $MODS --edit fumola/examples/mergeSort/mergeSort.fumola "generateSceneFullDemand(10, 23, null)" "generateSceneFullDemand(10, 24, null)" 2>&1 | grep -v "^wasi: "
+      - name: Which bodies an edit links again, and why (their text, diffed)
+        run: |
+          MODS=$(find fumola -name '*.fumola' | sort)
+          P='import MS "fumola/examples/mergeSort/mergeSort";
+          do { let t0 = prim "clockMicros" (); let _ = MS.chunkedSort1000(); let t1 = prim "clockMicros" (); "example_us " # debug_show (t1 - t0) }'
+          MONO_DYN_STACK_MB=64 FUMOLA_JIT=1 FUMOLA_MONO_DYN=1 FUMOLA_MONO_SHOW=1 timeout 600 node tools/mono-dyn.mjs target/wasm32-wasip1/release/fumola-mono.wasm \
+            --log-warn eval "$P" -i $MODS --edit fumola/examples/mergeSort/mergeSort.fumola "chunkedSort(10, 1000, 6, null)" "chunkedSort(10, 1001, 6, null)" > bodies.txt 2>&1 || true
+          python3 tools/body-diff.py bodies.txt
       - name: The edits, linked against interpreted, rounds interleaved
+        # (the bench takes ~40 min: on a dispatch only; a push runs the smoke test and the body diff)
+        if: github.event_name == 'workflow_dispatch'
         run: |
           set -o pipefail
-          ulimit -s unlimited
           lscpu | grep -E 'Model name|^CPU\(s\)' || true
           node --version
           ROUNDS=5 timeout 12000 python3 tools/dyn-bench.py target/wasm32-wasip1/release/fumola-mono.wasm 2>&1 | tee dynlink.txt
