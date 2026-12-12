@@ -13,6 +13,9 @@ on:
       demands:
         description: 'demands, each a fraction of the chunks (M.Demand: one, all, frac:F, count:N chunks), space separated'
         default: 'one frac:0.02 frac:0.1 frac:0.25 frac:0.5 all'
+      sticky_above:
+        description: 'symbols at level K + this and up become placeholders (3: report 88); raised, a level demand reaches more sizes'
+        default: '3'
 
 jobs:
   sweep:
@@ -63,10 +66,10 @@ jobs:
           lscpu | grep -E 'Model name|^CPU\(s\)' || true
           ulimit -s unlimited
           for d in ${{ inputs.demands || 'one frac:0.02 frac:0.1 frac:0.25 frac:0.5 all' }}; do
-            FRAC=$d SWEEP_GEN=cmp-sweep.py SHAPE=balanced CMP=nat ROUNDS=3 COUNT=30 timeout 3000 python3 tools/report87-data.py target/release/fumola-mixed 50000:${{ matrix.k }}@compiled 2>&1 | tee -a report92-k${{ matrix.k }}.jsonl
+            STICKY_ABOVE=${{ inputs.sticky_above || 3 }} FRAC=$d SWEEP_GEN=cmp-sweep.py SHAPE=balanced CMP=nat ROUNDS=3 COUNT=30 timeout 3000 python3 tools/report87-data.py target/release/fumola-mixed 50000:${{ matrix.k }}@compiled 2>&1 | tee -a report92-k${{ matrix.k }}.jsonl
           done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: report92-k${{ matrix.k }}
+          name: report92-k${{ matrix.k }}-sticky${{ inputs.sticky_above || 3 }}
           path: report92-k${{ matrix.k }}.jsonl

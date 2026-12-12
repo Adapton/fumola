@@ -17,6 +17,9 @@ MODS = sorted(os.path.join(dp, f)[len(ROOT) + 1:] for dp, _, fs in os.walk(os.pa
 # (^report(88)) SWEEP_GEN=cmp-sweep.py with CMP=<kind> sorts by a comparator written in Fumola; rows then carry "cmp"
 GEN = os.environ.get("SWEEP_GEN", "chunk-time-sweep.py"); CMP = os.environ.get("CMP")
 COUNT = int(os.environ.get("COUNT", "30")); ROUNDS = int(os.environ.get("ROUNDS", "3"))
+# (^report(92), appendix B) symbols at level K + STICKY_ABOVE and up become placeholders, so chunk names stay below it
+# (3, report 88's setting); raised, the output tree's left spine has more levels, and a level demand more sizes
+STICKY_ABOVE = int(os.environ.get("STICKY_ABOVE", "3"))
 GTIME = shutil.which("time") and os.path.exists("/usr/bin/time")
 
 def run(prog, jit):
@@ -53,11 +56,11 @@ for spec in sys.argv[2:]:
     for k in levels:
         which = "at:" + ",".join(map(str, sorted(random.Random(7).sample(range(1, size), COUNT))))
         prog = subprocess.run([sys.executable, os.path.join(HERE, GEN), "inductive", str(size), str(k), which],
-                              env=dict(os.environ, STICKY=str(k + 3)), capture_output=True, text=True, check=True).stdout
+                              env=dict(os.environ, STICKY=str(k + STICKY_ABOVE)), capture_output=True, text=True, check=True).stdout
         for rnd in range(ROUNDS):
             for mode, jit in modes:
                 x = run(prog, jit)
-                print(json.dumps({"n": size, "K": k, "mode": mode, "round": rnd, **({"cmp": CMP} if CMP else {}), **({"shape": os.environ["SHAPE"]} if os.environ.get("SHAPE") else {}), **({"demand": int(os.environ["DEMAND"])} if os.environ.get("DEMAND") else {}), **({"frac": os.environ["FRAC"]} if os.environ.get("FRAC") else {}), **({"min": True} if os.environ.get("MIN") else {}), **x}), flush=True)
+                print(json.dumps({"n": size, "K": k, "mode": mode, "round": rnd, **({"cmp": CMP} if CMP else {}), **({"shape": os.environ["SHAPE"]} if os.environ.get("SHAPE") else {}), **({"demand": int(os.environ["DEMAND"])} if os.environ.get("DEMAND") else {}), **({"frac": os.environ["FRAC"]} if os.environ.get("FRAC") else {}), **({"sticky_above": STICKY_ABOVE} if STICKY_ABOVE != 3 else {}), **({"min": True} if os.environ.get("MIN") else {}), **x}), flush=True)
 
 # ---- Rust's sorts, at every size, in this job
 RW, RP = os.environ.get("RUST_WASM"), os.environ.get("RUST_PROBE")
