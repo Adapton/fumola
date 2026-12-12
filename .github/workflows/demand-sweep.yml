@@ -39,18 +39,18 @@ jobs:
           restore-keys: jit-${{ runner.os }}-
       - name: Build
         run: cargo build --release -p fumola_jit --features run --bin fumola-mixed
-      - name: Smoke (300 elements, demand 100 and all, both modes)
+      - name: Smoke (300 elements, demands #one, #fraction 0.25 and #all, both modes)
         env:
           RUST_MIN_STACK: "1073741824"
           # (Matthew, 2026-12-12: "Let's redo everything in report 92 once we have a performance mode for Fumola, with no history")
           FUMOLA_PERF: "1"
         run: |
           ulimit -s unlimited
-          for d in 100 300; do
+          for d in one frac:0.25 all; do
             FRAC=$d SHAPE=balanced CMP=nat STICKY=11 python3 tools/cmp-sweep.py inductive 300 4 at:3,77,298 > smoke.fumola
             for j in 0 1; do
-              FUMOLA_JIT=$j target/release/fumola-mixed --log-warn eval "$(cat smoke.fumola)" -i $(find fumola -name '*.fumola' | sort) | tail -2 | tee smoke-$d-$j.txt
-              grep -q ' chunks [0-9]' smoke-$d-$j.txt && ! grep -q WRONG smoke-$d-$j.txt
+              FUMOLA_JIT=$j target/release/fumola-mixed --log-warn eval "$(cat smoke.fumola)" -i $(find fumola -name '*.fumola' | sort) | tail -2 | tee smoke-${d//[:.]/_}-$j.txt
+              grep -q ' chunks [0-9]' smoke-${d//[:.]/_}-$j.txt && ! grep -q WRONG smoke-${d//[:.]/_}-$j.txt
             done
           done
       - name: The sweep
