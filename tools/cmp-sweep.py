@@ -113,6 +113,14 @@ do {{
   let tq0 = clock();
   let pm = plainMin(rawVals, 1, rawVals[0]);
   let tq1 = clock();
+  // (Matthew, 2026-12-12: "plain min, which does a direct bottom up recursion with no thunks") the least by recursion over
+  // halves, as the plain sort divides, no thunks, no graph: each half's least, then the lesser
+  func treeMin(a : [{TY}]) : {TY} {{
+    if (a.size() <= 1) a[0] else {{ let (l, r) = prim "arraySplitAt" (a, a.size() / 2); let x = treeMin(l); let y = treeMin(r); if (le(x, y)) x else y }}
+  }};
+  let tt0 = clock();
+  let ptm = treeMin(rawVals);
+  let tt1 = clock();
   let tp0 = clock();
   let plainSorted = plainSort(rawVals);
   let tp1 = clock();
@@ -128,7 +136,7 @@ do {{
   func sameAt(a : [{TY}], b : [{TY}], i : Nat) : Bool {{ if (i >= a.size()) true else if (a[i] == b[i]) sameAt(a, b, i + 1) else false }};
   let out0 = {"(switch tree0 { case (?v) [v]; case null [] })" if MIN else "M.chunkTreeVals(tree0, [])" if DEMAND else "force output_"};
   let want0 = {"1" if MIN else f"(if ({int(DEMAND)} < size) {int(DEMAND)} else size)" if DEMAND else "size"};
-  let ok0 = {"out0.size() == 1 and out0[0] == pm and pm == plainSorted[0]" if MIN else ("out0.size() >= want0" if DEMAND else "out0.size() == size") + " and sortedUnder(out0, 0)"} and plainSorted.size() == size and sortedUnder(plainSorted, 0)
+  let ok0 = {"out0.size() == 1 and out0[0] == pm and pm == plainSorted[0] and ptm == pm" if MIN else ("out0.size() >= want0" if DEMAND else "out0.size() == size") + " and sortedUnder(out0, 0)"} and plainSorted.size() == size and sortedUnder(plainSorted, 0)
     {"and sameAt(out0, plainSorted, 0)" if DEMAND and not MIN else ""};
   // (STABLE=1) the output equal to the plain merge sort's, element for element: both stable, so ties in input order
   let built = A.Native.size(A.Native.nodeValsNow());
@@ -161,7 +169,7 @@ do {{
   let shape = M.treeShape(force tree_);
   let stableNote = {'"stable " # (if (out0.size() == plainSorted.size() and sameAt(out0, plainSorted, 0)) "yes " else "NO ") #' if os.environ.get("STABLE") else '""  #'} "";
   let out = stableNote # "shape " # debug_show(shape.0) # " " # debug_show(shape.1) # " " # debug_show(shape.2) # " chunks " # debug_show(chunks.size()) # " cells " # debug_show(cellsOut) # " nodes " # debug_show(built)
-    # " plain " # debug_show(tp1 - tp0) # " pmin " # debug_show(tq1 - tq0) # " native 0 build " # debug_show(tb1 - tb0) # (if ok0 "" else " WRONG")
+    # " plain " # debug_show(tp1 - tp0) # " pmin " # debug_show(tq1 - tq0) # " ptmin " # debug_show(tt1 - tt0) # " native 0 build " # debug_show(tb1 - tb0) # (if ok0 "" else " WRONG")
     # " rss0 " # debug_show(prim "rssKb" ()) # {"\" kept\"" if COMPOUND else "\" root \" # debug_show(rootAt) # \":\" # one(rootAt)"};
 {removals}  out
 }}''')
