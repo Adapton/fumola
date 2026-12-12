@@ -210,6 +210,10 @@ pub struct GraphicalState {
     /// force or a repair finishes with the stack back at this depth, the propagation is complete
     #[serde(default)]
     pub propagation_depth: Option<usize>,
+    /// (performance mode) the newest edge from the top level to each target: the only one of them that matters, as what
+    /// keeps the target read; the top level, being no thunk, is never repaired
+    #[serde(default)]
+    pub top_edges: HashMap<(Space, Time), EdgeId>,
 }
 
 // PartialEq, Eq and Hash so that a history can be a `Value::AdaptonHistory` -- a value form
@@ -500,30 +504,19 @@ impl GraphicalState {
         // removal, all of it the top level's own trace) the top level is no thunk, so nothing repairs it, and of its
         // edges to one target only the newest matters, as what keeps that target read; in the performance mode a new
         // top-level edge replaces the earlier ones to its target. Inside a thunk every edge stays: repair walks them all
-        if crate::vm_prim::perf_mode() && self.stack.is_empty() {
-            let stale: Vec<EdgeId> = self
-                .trace
-                .iter()
-                .filter(|eid| {
-                    self.edges.get(*eid).map_or(false, |e| {
-                        (e.target.0.clone(), e.target.1.clone()) == readers_key
-                    })
-                })
-                .cloned()
-                .collect();
-            if !stale.is_empty() {
-                self.trace = self
-                    .trace
-                    .iter()
-                    .filter(|eid| !stale.contains(eid))
-                    .cloned()
-                    .collect();
-                for eid in stale.iter() {
-                    self.remove_edge(eid);
-                }
+        // (report 92: the scan that kept only the newest top-level edge per target walked the whole top-level trace for each
+        // new edge, quadratic in a removal's walk of the input list: the minimum element at K = 4 repaired in 890 ms, not
+        // 44) the newest top-level edge to each target is kept in a map, and the top level's edges stay out of its trace,
+        // which nothing repairs
+        let top_level = crate::vm_prim::perf_mode() && self.stack.is_empty();
+        if top_level {
+            if let Some(old) = self.top_edges.insert(readers_key.clone(), id.clone()) {
+                self.remove_edge(&old);
             }
         }
-        self.trace.push_back(id.clone());
+        if !top_level {
+            self.trace.push_back(id.clone());
+        }
         let source = self.current_node();
         match self.edges_by_target.get_mut(&readers_key) {
             Some(edge_ids) => {
@@ -1200,6 +1193,7 @@ impl CacheState for GraphicalState {
             history: History::new(),
             unreached: Vector::new(),
             propagation_depth: None,
+            top_edges: HashMap::new(),
         }
     }
 
