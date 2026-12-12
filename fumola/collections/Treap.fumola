@@ -1,0 +1,266 @@
+import A "../system/adapton";
+import Prim "../system/prim";
+import Counters "Counters";
+import List "List";
+import R "randomInput";
+
+/// A sorted set as a treap, eager, its nodes named pointers (^report(85), ^ticket(990); Matthew, 2026-12-07: "Can we create
+/// Treap.fumola and try to create a sort based on it ... The goal is a sort with O(log n) worst case update --- it will likely
+/// need to be eager.").
+///
+///    The key is the element, then its symbol's hash (elements repeat); the priority is the symbol's hash, ties to the later
+/// key. So the shape is a function of the set: built in any order, a set gives one tree (Vuillemin's Cartesian tree; Seidel and
+/// Aragon's treap, with priorities from a hash rather than a coin). A sort is then a treap built from the input, and an edit
+/// to the input is one `insert` or `delete` here, not a sort run again.
+///
+///    How a node is named is the experiment, and it is decided in one place, `make`, which every write goes through. The rest
+/// of the module is written once and is the same for every naming:
+///
+///    #element  each element's node is the cell `te(symbol)`. A write overwrites it: the tree is a set of cells, one an element,
+///              and an edit rewrites the cells whose children change (in expectation about two for a deletion, wherever it is).
+///    #content  a node is named by a hash of its symbol and its children's names, as a Merkle tree is. A write makes a new name
+///              and keeps the old one: versions persist and share their equal subtrees, and an edit renames the path above
+///              the nodes whose children change.
+///
+///    What keeps the comparison fair. The node is the same record under both (no field one naming needs and the other pays
+///  for: a hash stored in the node would change every ancestor's value under #element too). The naming is read from a cell
+/// with `peek`, so choosing it records no dependency, and nothing here is a thunk, so no closure carries it into a value. A
+/// node whose children are unchanged is not written again, under either naming (`remake`). And every read and write is
+/// counted, in `read` and `make`, the same way for both.
+module {
+
+  public type Naming = { #element; #content };
+
+  public type Node<X> = {
+    element : X;
+    symbol : Symbol;
+    priority : Nat;
+    left : Treap<X>;
+    right : Treap<X>;
+  };
+
+  public type Treap<X> = ?Pointer<Node<X>>;
+
+  /// The naming in force: the cell `treap(naming)`, read without recording a dependency. Absent means #element.
+  public func naming() : Naming {
+    switch (A.peek(`treap(`naming))) {
+      case (?#content) #content;
+      case _ #element;
+    }
+  };
+
+  /// Choose the naming for what follows. Every run that is compared should call it, so that each has the same one write.
+  public func setNaming(n : Naming) {
+    let _ = `treap(`naming) := n;
+  };
+
+  // (a child's name, for a content name: a pointer is its symbol; no child is `nil)
+  func nameOf<X>(t : Treap<X>) : Symbol {
+    switch t {
+      case null `nil;
+      case (?p) { switch (Prim.intoSymbol(p)) { case (?s) s; case null `nil } };
+    }
+  };
+
+  /// The one place a node is written, and so the one place a naming differs.
+  func make<X>(element : X, symbol : Symbol, priority : Nat, left : Treap<X>, right : Treap<X>) : Pointer<Node<X>> {
+    Counters.inc(`treapWrite);
+    let n = { element; symbol; priority; left; right };
+    switch (naming()) {
+      case (#element) { `te(symbol) := n };
+      case (#content) { `tc(Prim.symbolHash(symbol(nameOf(left))(nameOf(right)))) := n };
+    }
+  };
+
+  /// The one place a node is read.
+  func read<X>(p : Pointer<Node<X>>) : Node<X> {
+    Counters.inc(`treapRead);
+    @(p)
+  };
+
+  /// `n` (at `p`) with these children: `p` itself if they are the ones it has, so an unchanged node is never written.
+  func remake<X>(p : Pointer<Node<X>>, n : Node<X>, left : Treap<X>, right : Treap<X>) : Pointer<Node<X>> {
+    if (left == n.left and right == n.right) p else make(n.element, n.symbol, n.priority, left, right)
+  };
+
+  /// (x, xs) sorts before (y, ys): by element, then by symbol hash.
+  func keyLess<X>(x : X, xs : Symbol, y : X, ys : Symbol) : Bool {
+    if (x < y) true else if (y < x) false else Prim.symbolHash(xs) < Prim.symbolHash(ys)
+  };
+
+  /// a's priority is above b's (ties: the later key).
+  func outranks<X>(a : Node<X>, b : Node<X>) : Bool {
+    a.priority > b.priority or (a.priority == b.priority and keyLess(b.element, b.symbol, a.element, a.symbol))
+  };
+
+  public func priorityOf(s : Symbol) : Nat { Prim.symbolHash(s) };
+
+  /// Insert an element not already present. Down one path to a leaf, then up, rotating while the new node outranks its
+  /// parent: the nodes written are the new one, those it rotates past, and the path above them only where a child changed.
+  public func insert<X>(t : Treap<X>, x : X, xs : Symbol) : Treap<X> {
+    let (p, _) = ins(t, x, xs, priorityOf(xs));
+    ?p
+  };
+
+  func ins<X>(t : Treap<X>, x : X, xs : Symbol, pr : Nat) : (Pointer<Node<X>>, Node<X>) {
+    switch t {
+      case null {
+        let p = make(x, xs, pr, null, null);
+        (p, { element = x; symbol = xs; priority = pr; left = null; right = null })
+      };
+      case (?p) {
+        let n = read(p);
+        if (keyLess(x, xs, n.element, n.symbol)) {
+          let (lp, ln) = ins(n.left, x, xs, pr);
+          if (outranks(ln, n)) {
+            // (rotate right: the new left child rises, n takes its right subtree as n's left)
+            let np = make(n.element, n.symbol, n.priority, ln.right, n.right);
+            let tp = make(ln.element, ln.symbol, ln.priority, ln.left, ?np);
+            (tp, { element = ln.element; symbol = ln.symbol; priority = ln.priority; left = ln.left; right = ?np })
+          } else {
+            let q = remake(p, n, ?lp, n.right);
+            (q, { element = n.element; symbol = n.symbol; priority = n.priority; left = ?lp; right = n.right })
+          }
+        } else {
+          let (rp, rn) = ins(n.right, x, xs, pr);
+          if (outranks(rn, n)) {
+            // (rotate left: the mirror image)
+            let np = make(n.element, n.symbol, n.priority, n.left, rn.left);
+            let tp = make(rn.element, rn.symbol, rn.priority, ?np, rn.right);
+            (tp, { element = rn.element; symbol = rn.symbol; priority = rn.priority; left = ?np; right = rn.right })
+          } else {
+            let q = remake(p, n, n.left, ?rp);
+            (q, { element = n.element; symbol = n.symbol; priority = n.priority; left = n.left; right = ?rp })
+          }
+        }
+      };
+    }
+  };
+
+  /// Delete an element (absent: the treap unchanged). Down one path to it, then its two subtrees joined: the right spine of
+  /// the left and the left spine of the right zip together, about two nodes in expectation, wherever the element is.
+  public func delete<X>(t : Treap<X>, x : X, xs : Symbol) : Treap<X> {
+    switch t {
+      case null null;
+      case (?p) {
+        let n = read(p);
+        if (keyLess(x, xs, n.element, n.symbol)) {
+          ?remake(p, n, delete(n.left, x, xs), n.right)
+        } else if (keyLess(n.element, n.symbol, x, xs)) {
+          ?remake(p, n, n.left, delete(n.right, x, xs))
+        } else {
+          join(n.left, n.right)
+        }
+      };
+    }
+  };
+
+  /// Join two treaps, every key of `a` before every key of `b`.
+  public func join<X>(a : Treap<X>, b : Treap<X>) : Treap<X> {
+    switch (a, b) {
+      case (null, _) b;
+      case (_, null) a;
+      case (?pa, ?pb) {
+        let na = read(pa);
+        let nb = read(pb);
+        if (outranks(na, nb)) {
+          ?remake(pa, na, na.left, join(na.right, b))
+        } else {
+          ?remake(pb, nb, join(a, nb.left), nb.right)
+        }
+      };
+    }
+  };
+
+  /// A sort: insert every element of a list, in the list's order. The order does not change the tree, only the work.
+  public func fromList<X>(xs : List.List<X>) : Treap<X> {
+    fromListInto(null, xs)
+  };
+
+  func fromListInto<X>(t : Treap<X>, xs : List.List<X>) : Treap<X> {
+    switch xs {
+      case null t;
+      case (?c) { fromListInto(insert(t, c.element, c.symbol), @(c.next)) };
+    }
+  };
+
+  /// The same, from an array of (symbol, element) pairs.
+  public func fromArray<X>(a : [(Symbol, X)]) : Treap<X> {
+    fromArrayFrom(null, a, 0)
+  };
+
+  func fromArrayFrom<X>(t : Treap<X>, a : [(Symbol, X)], i : Nat) : Treap<X> {
+    if (i >= a.size()) t else fromArrayFrom(insert(t, a[i].1, a[i].0), a, i + 1)
+  };
+
+  /// The elements in order, as (symbol, element) pairs. Reads with `@`, uncounted: for checking, not for the measure.
+  public func toArray<X>(t : Treap<X>) : [(Symbol, X)] {
+    switch t {
+      case null [];
+      case (?p) { let n = @(p); toArray(n.left) # [(n.symbol, n.element)] # toArray(n.right) };
+    }
+  };
+
+  /// The tree's shape as text, symbols in place: two treaps are the same tree exactly when these are equal. Uncounted.
+  public func shape<X>(t : Treap<X>) : Text {
+    switch t {
+      case null ".";
+      case (?p) { let n = @(p); "(" # shape(n.left) # " " # debug_show(n.symbol) # " " # shape(n.right) # ")" };
+    }
+  };
+
+  public func depth<X>(t : Treap<X>) : Nat {
+    switch t {
+      case null 0;
+      case (?p) { let n = @(p); let l = depth(n.left); let r = depth(n.right); 1 + (if (l > r) l else r) };
+    }
+  };
+
+  /// The counters `read` and `make` keep, and a way to start them again.
+  public func counts() : (Nat, Nat) {
+    let r = switch (Counters.get(`treapRead)) { case (?n) n; case null 0 };
+    let w = switch (Counters.get(`treapWrite)) { case (?n) n; case null 0 };
+    (r, w)
+  };
+
+  /// Built in two orders, the same tree; every element there, in order; and a deletion leaves the tree that building without
+  /// that element gives. Under both namings.
+  #[test]
+  public func testTreapCanonical() {
+    for (nm in [#element, #content].vals()) {
+      var size = 1;
+      while (size <= 40) {
+        A.reset();
+        setNaming(nm);
+        let input : [(Symbol, Nat)] = R.generateRandomInput(10, size);
+        let t = fromArray(input);
+        let got = toArray(t);
+        assert (got.size() == size);
+        var i = 1;
+        while (i < got.size()) { assert (got[i - 1].1 <= got[i].1); i += 1 };
+        let s1 = shape(t);
+        // backwards
+        A.reset();
+        setNaming(nm);
+        let rev = do { var a : [(Symbol, Nat)] = []; for (p in input.vals()) { a := [p] # a }; a };
+        assert (shape(fromArray(rev)) == s1);
+        // delete each third element, against a build without it
+        var k = 0;
+        while (k < size) {
+          A.reset();
+          setNaming(nm);
+          let (ks, kx) = input[k];
+          let t2 = delete(fromArray(input), kx, ks);
+          let s2 = shape(t2);
+          A.reset();
+          setNaming(nm);
+          let without = do { var a : [(Symbol, Nat)] = []; for (p in input.vals()) { if (p.0 != ks) { a #= [p] } }; a };
+          assert (s2 == shape(fromArray(without)));
+          k += 3
+        };
+        size += 7
+      };
+    };
+    A.reset();
+  };
+}

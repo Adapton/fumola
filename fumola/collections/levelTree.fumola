@@ -1,6 +1,7 @@
 import pureList "pureList";
 import List "List";
 import LazyList "LazyList";
+import Counters "Counters";
 import R "randomInput";
 import A "../system/adapton";
 import Map "hashMap";
@@ -868,6 +869,560 @@ module {
     }
   };
 
+  /// Granularity control, or chunking (^ticket(996); Matthew, 2026-12-07: "the challenge for this approach is getting coarse
+  /// grained DCGs to be stable for small changes"; "the chunks represent decisions about coarse vs fine-grained DCGs").
+  ///
+  ///    `reduce_`, but a subtree whose gaps are all below level `k` is one chunk: no binary node below it gets a cell of its
+  /// own, and its elements are handed to `chunk` together, in order. A level tree is a treap over its gaps, so a subtree's
+  /// root carries its highest gap, and the test is that one level. `k` counts in the level's first geometric sample, as
+  /// `setStickyLevel` does: a level packs four samples, the first above 2^18, so the test is `level < k * 262144`. The chunk is named by that root's symbol, its highest
+  /// gap, so removing any other element of it keeps the name; the boundaries are the contents' choice, as the tree's are.
+  /// With `k` = 0 no binary node is below it, and this is `reduce_` with each element a chunk of one.
+  public func reduceChunked_<X,Y>(
+        t : LevelTree_<X>,
+        k : Nat,
+        empty : Y,
+        chunk : (Symbol, [(Symbol, X)]) -> Y,
+        binary : (Symbol, Y, Y) -> Y) : Y
+  {
+    switch (@ t) {
+      case (#empty) empty;
+      case (#element(e)) chunk(e.symbol, [(e.symbol, e.element)]);
+      case (#binary(b)) {
+        if (b.level < k * 262144) {
+          chunk(b.symbol, chunkElements(t, []))
+        } else {
+          let recLeft = force(`recLeft(b.symbol) := thunk {
+            reduceChunked_(b.left, k, empty, chunk, binary)
+          });
+          let recRight = force(`recRight(b.symbol) := thunk {
+            reduceChunked_(b.right, k, empty, chunk, binary)
+          });
+          binary(b.symbol, recLeft, recRight)
+        }
+      };
+    }
+  };
+
+  /// A subtree's elements, in order, after `acc`.
+  func chunkElements<X>(t : LevelTree_<X>, acc : [(Symbol, X)]) : [(Symbol, X)] {
+    switch (@ t) {
+      case (#empty) acc;
+      case (#element(e)) prim "arrayPushBack" (acc, (e.symbol, e.element));
+      case (#binary(b)) chunkElements(b.right, chunkElements(b.left, acc));
+    }
+  };
+
+  /// A chunk sorted in one step, by `arraySort` on (element, symbol), as a lazy list. Its cells' continuations are named by
+  /// their elements' symbols in the chunk's own space, so the list a chunk makes is apart from the merges' cells.
+  func sortedChunk<X>(name : Symbol, elems : [(Symbol, X)], nilList : LazyList_<X>) : LazyList<X> {
+    Counters.add(`chunkElements, elems.size());
+    Counters.inc(`chunks);
+    let keyed = chunkKeyed(elems, 0, []);
+    let sorted = prim "arraySort" keyed;
+    do within space (`chunk(name)) { chunkList(sorted, 0, nilList) }
+  };
+  func chunkKeyed<X>(elems : [(Symbol, X)], i : Nat, acc : [(X, Symbol)]) : [(X, Symbol)] {
+    if (i >= elems.size()) acc else chunkKeyed(elems, i + 1, prim "arrayPushBack" (acc, (elems[i].1, elems[i].0)))
+  };
+  func chunkList<X>(sorted : [(X, Symbol)], i : Nat, nilList : LazyList_<X>) : LazyList<X> {
+    if (i >= sorted.size()) null
+    else if (i + 1 >= sorted.size()) ?{ element = sorted[i].0; symbol = sorted[i].1; next = nilList }
+    else ?{
+      element = sorted[i].0;
+      symbol = sorted[i].1;
+      next = sorted[i].1 := thunk { chunkList(sorted, i + 1, nilList) }
+    }
+  };
+
+  /// `lazyMergeSort_` with chunks of level below `k` (^ticket(996)): inductive or cartesian, as the strategy cell says.
+  /// Written apart from `lazyMergeSort_` so that its thunks, which close over `k`, are none of that program's.
+  public func chunkedMergeSort_<X>(t : ?SeqTree_<X>, k : Nat) : LazyList_<X> {
+    let nilList = `(nilList) := thunk { null };
+    if (t == null) { return nilList };
+    let chunk = func(name : Symbol, elems : [(Symbol, X)]) : LazyList<X> { sortedChunk(name, elems, nilList) };
+    switch (mergeStrategy()) {
+      case (#cartesian)
+        `result := thunk {
+          reduceChunked_(t!, k, null, chunk,
+            func(symbol:Symbol, xs:LazyList<X>, ys:LazyList<X>) : LazyList<X> {
+              LazyList.mergeCartesian(xs, ys)
+            })
+        };
+      case _
+        `result := thunk {
+          reduceChunked_(t!, k, null, chunk,
+            func(symbol:Symbol, xs:LazyList<X>, ys:LazyList<X>) : LazyList<X> {
+              do within space (`merge-symbol) {
+                LazyList.mergeInductive(xs, ys)
+              }
+            })
+        };
+    }
+  };
+
+  /// A sorted stream in chunks (^ticket(996), the second half): each cell holds a sorted run, as an array of (element,
+  /// symbol), named by its first symbol, and one continuation for the rest. A stream of n elements in chunks of about 2^K
+  /// is about n / 2^K cells, not n.
+  public type ChunkCell<X> = {
+    chunk : [(X, Symbol)];
+    name : Symbol;
+    next : ChunkList_<X>
+  };
+  public type ChunkList<X> = ?ChunkCell<X>;
+  public type ChunkList_<X> = Pointer<Thunk<ChunkList<X>>>;
+
+  /// Whether a symbol starts a chunk at level `k`: the input's rule, a gap whose level's first sample is `k` or more.
+  func chunkBoundary(s : Symbol, k : Nat) : Bool {
+    Prim.symbolLevel(s) >= k * 262144
+  };
+
+  /// A leaf chunk, sorted in one step, as one cell.
+  func sortedChunkCell<X>(name : Symbol, elems : [(Symbol, X)], nil : ChunkList_<X>) : ChunkList<X> {
+    Counters.add(`chunkElements, elems.size());
+    Counters.inc(`chunks);
+    let sorted = prim "arraySort" (chunkKeyed(elems, 0, []));
+    ?{ chunk = sorted; name; next = nil }
+  };
+
+  /// The element at (cell, i), and where the stream goes on after it: the next index, or the next cell's first.
+  func chunkAdvance<X>(c : ChunkCell<X>, i : Nat) : (ChunkList<X>, Nat) {
+    if (i + 1 < c.chunk.size()) (?c, i + 1) else (force(c.next), 0)
+  };
+  func chunkHead<X>(c : ChunkList<X>, i : Nat) : Symbol {
+    switch c { case (?x) x.chunk[i].1; case null `end }
+  };
+
+  /// Merge two chunk streams from positions (xc, i) and (yc, j), the run built so far in `acc`, giving a chunk at a time:
+  /// the output is cut before any element whose symbol starts a chunk at level `k`, the input's rule, so a cut is the same
+  /// whatever else the merge holds, and an edit leaves the cuts away from it where they were. Each continuation is one
+  /// thunk, in the space of the merge's tree node (`node`): named by the two heads it will compare (cartesian), or by the
+  /// element that starts the next chunk (inductive).
+  func chunkMerge<X>(xc : ChunkList<X>, i : Nat, yc : ChunkList<X>, j : Nat, acc : [(X, Symbol)],
+                     k : Nat, cartesian : Bool, nil : ChunkList_<X>) : ChunkList<X> {
+    switch (xc, yc) {
+      case (null, null) {
+        if (acc.size() == 0) null else { Counters.add(`chunkMerged, acc.size()); ?{ chunk = acc; name = acc[0].1; next = nil } }
+      };
+      case _ {
+        let takeX = switch (xc, yc) {
+          case (?_, null) true;
+          case (null, ?_) false;
+          case (?x, ?y) x.chunk[i].0 <= y.chunk[j].0;
+          case _ true;
+        };
+        let e = if takeX (xc!).chunk[i] else (yc!).chunk[j];
+        if (acc.size() > 0 and chunkBoundary(e.1, k)) {
+          Counters.add(`chunkMerged, acc.size());
+          let step = if cartesian (chunkHead(xc, i))(chunkHead(yc, j)) else e.1;
+          ?{ chunk = acc;
+             name = acc[0].1;
+             next = step := thunk { chunkMerge(xc, i, yc, j, [], k, cartesian, nil) } }
+        } else {
+          if takeX {
+            let (xc2, i2) = chunkAdvance(xc!, i);
+            chunkMerge(xc2, i2, yc, j, prim "arrayPushBack" (acc, e), k, cartesian, nil)
+          } else {
+            let (yc2, j2) = chunkAdvance(yc!, j);
+            chunkMerge(xc, i, yc2, j2, prim "arrayPushBack" (acc, e), k, cartesian, nil)
+          }
+        }
+      };
+    }
+  };
+
+  /// mergeSort over chunk streams (^ticket(996), the second half): leaf chunks below level `k` sorted in one step, as in
+  /// `chunkedMergeSort_`, and every merge above them a chunk at a time, inductive or cartesian as the strategy cell says.
+  public func chunkStreamSort_<X>(t : ?SeqTree_<X>, k : Nat) : ChunkList_<X> {
+    let nil = `(nilChunks) := thunk { null };
+    if (t == null) { return nil };
+    let chunk = func(name : Symbol, elems : [(Symbol, X)]) : ChunkList<X> { sortedChunkCell(name, elems, nil) };
+    switch (mergeStrategy()) {
+      case (#cartesian)
+        `result := thunk {
+          reduceChunked_(t!, k, null, chunk,
+            func(symbol : Symbol, xs : ChunkList<X>, ys : ChunkList<X>) : ChunkList<X> {
+              do within space (`cmerge(symbol)) { chunkMerge(xs, 0, ys, 0, [], k, true, nil) }
+            })
+        };
+      case _
+        `result := thunk {
+          reduceChunked_(t!, k, null, chunk,
+            func(symbol : Symbol, xs : ChunkList<X>, ys : ChunkList<X>) : ChunkList<X> {
+              do within space (`cmerge(symbol)) { chunkMerge(xs, 0, ys, 0, [], k, false, nil) }
+            })
+        };
+    }
+  };
+
+  /// The sorted chunk stream as a level tree (Matthew, 2026-12-09: "we should be building an output level tree (from the
+  /// sorted lazy list coming out of mergesort) and demand that tree's rebuilding --- so that demanding is incremental
+  /// too"). `fromList`'s construction over the stream's cells: each cell a leaf (its chunk, named by its first symbol),
+  /// each node a named thunk, so after an edit only the nodes over the changed cells run again; demanding the root then
+  /// costs the edit's path, not a walk of every cell. Called inside a space of its own: its names are the input tree's
+  /// symbols too.
+  public func chunkStreamTree<X>(c : ChunkList<X>) : ?SeqTree_<[(X, Symbol)]> {
+    do ? {
+      let cell = c!;
+      let (tree, _) = chunkTreeRec(force(cell.next), outLeaf(cell.name, cell.chunk), null);
+      tree
+    }
+  };
+  func outLeaf<X>(symbol : Symbol, chunk : [(X, Symbol)]) : SeqTree_<[(X, Symbol)]> {
+    symbol-`oelement := #element {symbol; element = chunk}
+  };
+  func chunkTreeRec<X>(c : ChunkList<X>, left : SeqTree_<[(X, Symbol)]>, parentLevel : ?Nat) : (SeqTree_<[(X, Symbol)]>, ChunkList<X>) {
+    switch c {
+      case null (left, null);
+      case (?cell) {
+        let symbol = cell.name;
+        let level = Prim.symbolLevel symbol;
+        if (levelLte(level, parentLevel)) {
+          let rightLeft = outLeaf(symbol, cell.chunk);
+          let (right, next) = force (symbol-`orec1 := thunk { chunkTreeRec(force(cell.next), rightLeft, ?level) });
+          let left2 = symbol-`obinary := #binary {symbol; level; left; right};
+          force (symbol-`orec2 := thunk { chunkTreeRec(next, left2, parentLevel) })
+        } else {
+          (left, c)
+        }
+      };
+    }
+  };
+  /// The tree's elements, in order (for checking a run's output, after its clock stops).
+  public func chunkTreeVals<X>(t : ?SeqTree_<[(X, Symbol)]>, acc : [X]) : [X] {
+    switch t {
+      case null acc;
+      case (?t) chunkTreeValsRec(t, acc);
+    }
+  };
+  func chunkTreeValsRec<X>(t : SeqTree_<[(X, Symbol)]>, acc : [X]) : [X] {
+    switch (@ t) {
+      case (#empty) acc;
+      case (#element(e)) chunkArrayVals(e.element, 0, acc);
+      case (#binary(b)) chunkTreeValsRec(b.right, chunkTreeValsRec(b.left, acc));
+    }
+  };
+
+  /// A chunk stream's elements, in order, forced to the end.
+  public func chunkStreamVals<X>(c : ChunkList<X>, acc : [X]) : [X] {
+    switch c {
+      case null acc;
+      case (?x) chunkStreamVals(force(x.next), chunkArrayVals(x.chunk, 0, acc));
+    }
+  };
+  func chunkArrayVals<X>(a : [(X, Symbol)], i : Nat, acc : [X]) : [X] {
+    if (i >= a.size()) acc else chunkArrayVals(a, i + 1, prim "arrayPushBack" (acc, a[i].0))
+  };
+  /// Its cells, counted.
+  public func chunkStreamCells<X>(c : ChunkList<X>, n : Nat) : Nat {
+    switch c { case null n; case (?x) chunkStreamCells(force(x.next), n + 1) }
+  };
+
+  /// Chunked input (^ticket(996); Matthew, 2026-12-07: "it doesn't make sense to measure graph nodes more until we do chunked
+  /// lists/streams"). An input array cut into chunks by the stream's rule, a new chunk at each element whose symbol starts one
+  /// at level `k`, as (the chunk's first symbol, its elements): a `List` of these has a cell per chunk, and `fromList` over it
+  /// builds a level tree whose leaves are chunks and whose gaps are the chunks' first symbols, all at level `k` or above.
+  /// A placeholder (sticky ancestors, `stickyInput`) is a chunk of its own with no elements, which `fromList` makes an empty
+  /// leaf: its gap stays in the tree when the element after it goes. That element always starts a new chunk, under its own
+  /// (derived) symbol, whatever its level, as it does a cell of its own in `stickyInput`.
+  public func chunkInput<X>(a : [(Symbol, X)], k : Nat) : [(Symbol, [(Symbol, X)])] {
+    chunkInputAt(a, k, 0, [])
+  };
+  func chunkInputAt<X>(a : [(Symbol, X)], k : Nat, i : Nat, out : [(Symbol, [(Symbol, X)])]) : [(Symbol, [(Symbol, X)])] {
+    if (i >= a.size()) out
+    else if (isSticky(a[i].0)) chunkInputAt(a, k, i + 1, prim "arrayPushBack" (out, (a[i].0, [])))
+    else chunkInputFrom(a, k, i + 1, a[i].0, [a[i]], out)
+  };
+  func chunkInputFrom<X>(a : [(Symbol, X)], k : Nat, i : Nat, first : Symbol, cur : [(Symbol, X)],
+                         out : [(Symbol, [(Symbol, X)])]) : [(Symbol, [(Symbol, X)])] {
+    if (i >= a.size()) prim "arrayPushBack" (out, (first, cur))
+    else if (chunkBoundary(a[i].0, k) or isSticky(a[i].0))
+      chunkInputAt(a, k, i, prim "arrayPushBack" (out, (first, cur)))
+    else chunkInputFrom(a, k, i + 1, first, prim "arrayPushBack" (cur, a[i]), out)
+  };
+
+  /// A leaf chunk's sort, a thunk of its own named by the chunk, made here so that its closure holds only these three: a
+  /// parent made again (its children changed, or the whole sort run again on a new root) finds an unchanged chunk sorted
+  /// already. Made inside chunkTreeSort_, its closure held that call's tree too, which a removal of the root changes, so
+  /// every leaf was sorted again (^ticket(996): all 9,999 elements at K=10).
+  func leafSorted<X>(name : Symbol, elems : [(Symbol, X)], nil : ChunkList_<X>) : ChunkList<X> {
+    force(`chunkSort(name) := thunk { sortedChunkCell(name, elems, nil) })
+  };
+
+  /// mergeSort of a level tree of chunks into a chunk stream: each leaf chunk sorted in one step, each merge a chunk at a
+  /// time with its output cut by the same rule, inductive or cartesian as the strategy cell says.
+  public func chunkTreeSort_<X>(t : ?SeqTree_<[(Symbol, X)]>, k : Nat) : ChunkList_<X> {
+    let nil = `(nilChunks) := thunk { null };
+    if (t == null) { return nil };
+    let leaf = func(name : Symbol, elems : [(Symbol, X)]) : ChunkList<X> { leafSorted(name, elems, nil) };
+    switch (mergeStrategy()) {
+      case (#cartesian)
+        `result := thunk {
+          reduce_(t!, null, leaf,
+            func(symbol : Symbol, xs : ChunkList<X>, ys : ChunkList<X>) : ChunkList<X> {
+              do within space (`cmerge(symbol)) { chunkMerge(xs, 0, ys, 0, [], k, true, nil) }
+            })
+        };
+      case _
+        `result := thunk {
+          reduce_(t!, null, leaf,
+            func(symbol : Symbol, xs : ChunkList<X>, ys : ChunkList<X>) : ChunkList<X> {
+              do within space (`cmerge(symbol)) { chunkMerge(xs, 0, ys, 0, [], k, false, nil) }
+            })
+        };
+    }
+  };
+
+  /// Remove the element with symbol `s` from a list of chunks, editing one cell: its chunk without it; or, when `s` starts its
+  /// chunk (a boundary), the rest of that chunk joined to the chunk before and the cell removed (the first chunk keeps its
+  /// cell, its first symbol changing to the next element's).
+  public func chunkRemove<X>(list : List.List_<[(Symbol, X)]>, s : Symbol) {
+    chunkRemoveFrom(List.Edit.cursor(list), null, s)
+  };
+  func chunkRemoveFrom<X>(ed : List.Edit.Editor<[(Symbol, X)]>, prev : ?List.Edit.Editor<[(Symbol, X)]>, s : Symbol) {
+    switch (@(ed.cursor)) {
+      case null {};
+      case (?cell) {
+        if (cell.symbol == s) {
+          let rest = prim "arraySlice" (cell.element, 1, cell.element.size());
+          // joined to the chunk before, unless there is none or it is a placeholder's: then this cell stays, renamed for
+          // its next element (or goes, with none left)
+          let join = switch prev { case (?p) { not isSticky(((@(p.cursor))!).symbol) }; case null false };
+          if join {
+            let p = prev!;
+            let pc = (@(p.cursor))!;
+            let _ = List.Edit.replace(p, prim "arrayConcat" (pc.element, rest));
+            let _ = List.Edit.remove(ed);
+          } else {
+            if (rest.size() == 0) { let _ = List.Edit.remove(ed) }
+            else { ed.cursor := ?{ element = rest; symbol = rest[0].0; next = cell.next } }
+          }
+        } else if (chunkHas(cell.element, s, 0)) {
+          let _ = List.Edit.replace(ed, chunkWithout(cell.element, s, 0, []));
+        } else {
+          chunkRemoveFrom(List.Edit.next(ed)!, ?ed, s)
+        }
+      };
+    }
+  };
+  func chunkHas<X>(a : [(Symbol, X)], s : Symbol, i : Nat) : Bool {
+    if (i >= a.size()) false else if (a[i].0 == s) true else chunkHas(a, s, i + 1)
+  };
+  func chunkWithout<X>(a : [(Symbol, X)], s : Symbol, i : Nat, acc : [(Symbol, X)]) : [(Symbol, X)] {
+    if (i >= a.size()) acc else chunkWithout(a, s, i + 1, if (a[i].0 == s) acc else prim "arrayPushBack" (acc, a[i]))
+  };
+
+  /// A sequence's length as its level tree's size, summed through reduce_ (^ticket(995)): each node's size is its own named
+  /// thunk (reduce_'s recLeft and recRight), so a removal changes the sizes on its path only, O(log n) cells, where a fold
+  /// over the list would walk it all again. The two functions are the module's own, so a run made again closes over the
+  /// same values and finds every untouched node's size where it left it. Elements only: a placeholder is an empty leaf, so a
+  /// caller counting cells (balancedSortRun) adds the placeholders, whose number no removal changes.
+  public func treeSize<X>(t : ?SeqTree_<X>) : Nat {
+    switch t { case null 0; case (?r) reduce_(r, 0, sizeOne, sizeAdd) }
+  };
+  func sizeOne<X>(_s : Symbol, _x : X) : Nat { 1 };
+  func sizeAdd(_s : Symbol, a : Nat, b : Nat) : Nat { a + b };
+
+  /// mergeSort by a balanced split (^report(85), ^ticket(990); Matthew, 2026-12-07: "introduce an intermediary inductive step for
+  /// mergeSort ... we first splitBalanced into a left and right, where the left and right have roughly the same size").
+  ///
+  ///    A subproblem is a run of the input list: its first cell and its length. It is cut at the highest gap in its middle third
+  /// (the gap before a position carries the level of that position's symbol, as in a level tree; of equal levels the rightmost
+  /// wins), so each side holds a third at least, and the cut is the contents' choice: an edit elsewhere leaves it on the same gap.
+  /// Each side's sort is named by the cut's symbol and the side, and the merge runs within the cut's space. A thunk closes over
+  /// its run's first cell and its length only, never the whole input.
+  public func balancedMergeSort_<X>(xs : List.List<X>, n : Nat) : LazyList_<X> {
+    let nilList = `(nilList) := thunk { null };
+    `balancedResult := thunk { balancedSortRun(xs, n, nilList) }
+  };
+
+  // (the cut of a run of n >= 2 cells, the first's symbol and next given: the position, the cell there and its symbol. A scan
+  // by recursion, no var: the best gap so far, with its level, rides along; ties go right. It reads no cell past the window)
+  func balancedCut<X>(next : List.List_<X>, first : Symbol, n : Nat) : (Nat, List.List<X>, Symbol) {
+    let t = n / 3;
+    let lo = if (t < 1) 1 else t;
+    let hi = if (t < 1) n - 1 else n - t;
+    switch (cutScan(@(next), 1, lo, hi, null)) {
+      case (?(best, cell, sym, _)) (best, cell, sym);
+      case null (lo, @(next), first);
+    }
+  };
+
+  func cutScan<X>(cell : List.List<X>, i : Nat, lo : Nat, hi : Nat, best : ?(Nat, List.List<X>, Symbol, Nat)) : ?(Nat, List.List<X>, Symbol, Nat) {
+    if (i > hi) { return best };
+    switch cell {
+      case null best;
+      case (?d) {
+        let here = if (i < lo) best else {
+          let l = Prim.symbolLevel(d.symbol);
+          switch best {
+            case (?(_, _, _, bestLevel)) { if (l >= bestLevel) ?(i, cell, d.symbol, l) else best };
+            case null ?(i, cell, d.symbol, l);
+          }
+        };
+        if (i + 1 > hi) here else cutScan(@(d.next), i + 1, lo, hi, here)
+      };
+    }
+  };
+
+  func balancedSortRun<X>(xs : List.List<X>, n : Nat, nilList : LazyList_<X>) : LazyList<X> {
+    switch xs {
+      case null null;
+      case (?c) {
+        if (n <= 1) { return if (isSticky(c.symbol)) null else ?{ symbol = c.symbol; element = c.element; next = nilList } };
+        let (best, bestCell, cutSym) = balancedCut(c.next, c.symbol, n);
+        let left = force (cutSym(`L) := thunk { balancedSortRun(xs, best, nilList) });
+        let right = force (cutSym(`R) := thunk { balancedSortRun(bestCell, n - best, nilList) });
+        // (cartesian when the strategy cell says so: each merge cell named by the pair compared, no space; else inductive within
+        // the cut's space, which renames the whole merge when the cut's own symbol is the one edited)
+        switch (mergeStrategy()) {
+          case (#cartesian) LazyList.mergeCartesian(left, right);
+          case _ { do within space (cutSym) { LazyList.mergeInductive(left, right) } };
+        }
+      };
+    }
+  };
+
+  /// A sorted sequence as a treap over its elements, each child a named thunk (^report(85), ^ticket(990); Matthew, 2026-12-07:
+  /// "I want to know more about the Treap approach --- please try it").
+  ///
+  ///    The key is the element, then its symbol (elements repeat); the priority is the symbol's level, ties going to the later
+  /// key, as a level tree's ties go rightmost. So the shape, once forced, is a function of the set of elements alone: the
+  /// same set sorted by any route gives the same tree. Lazy, unlike `eagerMergeSort`: a union computes its root and leaves both
+  /// children as thunks, so a demand for the first k elements forces the left spines it needs and no more.
+  public type TreapNode<X> = { element : X; symbol : Symbol; level : Nat; left : Treap_<X>; right : Treap_<X> };
+  public type Treap<X> = ?TreapNode<X>;
+  public type Treap_<X> = Pointer<Thunk<Treap<X>>>;
+
+  // (x, xs) sorts before (y, ys)
+  func keyBefore<X>(x : X, xs : Symbol, y : X, ys : Symbol) : Bool {
+    if (x < y) true else if (y < x) false else Prim.symbolHash(xs) < Prim.symbolHash(ys)
+  };
+
+  func outranks<X>(a : TreapNode<X>, b : TreapNode<X>) : Bool {
+    a.level > b.level or (a.level == b.level and keyBefore(b.element, b.symbol, a.element, a.symbol))
+  };
+
+  /// Divide a treap at a key: the elements before it, and the rest. Along one path, forcing the roots on it; each node copied
+  /// is named by the split's tag and its own symbol, its new child a thunk of what the path below gave.
+  func treapSplit<X>(tag : Symbol, t : Treap<X>, k : X, ks : Symbol) : (Treap<X>, Treap<X>) {
+    switch t {
+      case null (null, null);
+      case (?r) {
+        if (keyBefore(r.element, r.symbol, k, ks)) {
+          let (lo, hi) = treapSplit(tag, force(r.right), k, ks);
+          (?{ element = r.element; symbol = r.symbol; level = r.level; left = r.left;
+              right = `splitLo(tag)(r.symbol) := thunk { lo } }, hi)
+        } else {
+          let (lo, hi) = treapSplit(tag, force(r.left), k, ks);
+          (lo, ?{ element = r.element; symbol = r.symbol; level = r.level;
+                  left = `splitHi(tag)(r.symbol) := thunk { hi }; right = r.right })
+        }
+      };
+    }
+  };
+
+  /// The union of two treaps, `a` holding the earlier part of the input. The root that outranks the other roots the result;
+  /// the other treap is split at its key, and each side's union is a thunk named by the pair of roots compared, `a`'s first:
+  /// the cartesian naming, which no other union in the sort can claim and an edit elsewhere does not move.
+  public func treapUnion<X>(a : Treap<X>, b : Treap<X>) : Treap<X> {
+    switch (a, b) {
+      case (null, _) b;
+      case (_, null) a;
+      case (?ra, ?rb) {
+        let tag = (ra.symbol)(rb.symbol);
+        if (outranks(ra, rb)) {
+          let (lo, hi) = treapSplit(tag, b, ra.element, ra.symbol);
+          ?{ element = ra.element; symbol = ra.symbol; level = ra.level;
+             left = `unionL(tag) := thunk { treapUnion(force(ra.left), lo) };
+             right = `unionR(tag) := thunk { treapUnion(force(ra.right), hi) } }
+        } else {
+          let (lo, hi) = treapSplit(tag, a, rb.element, rb.symbol);
+          ?{ element = rb.element; symbol = rb.symbol; level = rb.level;
+             left = `unionL(tag) := thunk { treapUnion(lo, force(rb.left)) };
+             right = `unionR(tag) := thunk { treapUnion(hi, force(rb.right)) } }
+        }
+      };
+    }
+  };
+
+  /// Sort by treap unions up the input's level tree (the division `lazyMergeSort_` uses; the unions are named by pairs).
+  public func lazyTreapSort_<X>(t : ?SeqTree_<X>) : Treap_<X> {
+    let nilTreap = `(nilTreap) := thunk { null };
+    if (t == null) { return nilTreap };
+    `treapResult := thunk {
+      reduce_(
+        t!,
+        null,
+        func(symbol : Symbol, element : X) : Treap<X> {
+          ?{ element; symbol; level = Prim.symbolLevel(symbol); left = nilTreap; right = nilTreap }
+        },
+        func(symbol : Symbol, l : Treap<X>, r : Treap<X>) : Treap<X> { treapUnion(l, r) }
+      )
+    }
+  };
+
+  /// Sort by treap unions, the input divided by the balanced cut (`balancedMergeSort_`'s: the highest gap in each run's
+  /// middle third).
+  public func balancedTreapSort_<X>(xs : List.List<X>, n : Nat) : Treap_<X> {
+    let nilTreap = `(nilTreap) := thunk { null };
+    `balancedTreapResult := thunk { balancedTreapRun(xs, n, nilTreap) }
+  };
+
+  func balancedTreapRun<X>(xs : List.List<X>, n : Nat, nilTreap : Treap_<X>) : Treap<X> {
+    switch xs {
+      case null null;
+      case (?c) {
+        if (n <= 1) { return if (isSticky(c.symbol)) null else ?{ element = c.element; symbol = c.symbol; level = Prim.symbolLevel(c.symbol); left = nilTreap; right = nilTreap } };
+        let (best, bestCell, cutSym) = balancedCut(c.next, c.symbol, n);
+        let left = force (cutSym(`TL) := thunk { balancedTreapRun(xs, best, nilTreap) });
+        let right = force (cutSym(`TR) := thunk { balancedTreapRun(bestCell, n - best, nilTreap) });
+        treapUnion(left, right)
+      };
+    }
+  };
+
+  /// The elements of a treap in order, forcing all of it: (element, symbol) pairs.
+  public func treapToArray<X>(t : Treap<X>) : [(Symbol, X)] {
+    switch t {
+      case null [];
+      case (?r) { treapToArray(force(r.left)) # [(r.symbol, r.element)] # treapToArray(force(r.right)) };
+    }
+  };
+
+  /// Force the first k elements of a treap, in order, as a demand-driven consumer would; the count forced.
+  public func treapTakeN<X>(t : Treap<X>, k : Nat) : Nat {
+    if (k == 0) { return 0 };
+    switch t {
+      case null 0;
+      case (?r) {
+        let l = treapTakeN(force(r.left), k);
+        if (l >= k) { return l };
+        let m = l + 1;
+        if (m >= k) { return m };
+        m + treapTakeN(force(r.right), k - m)
+      };
+    }
+  };
+
+  #[test]
+  public func testTreapSort() {
+    var size = 1;
+    while (size <= 40) {
+      let xs = R.generateRandomInput(10, size);
+      let t = fromArray(xs);
+      let got = treapToArray(force(lazyTreapSort_(t)));
+      assert (got.size() == size);
+      var i = 1;
+      while (i < got.size()) { assert (got[i - 1].1 <= got[i].1); i += 1 };
+      let got2 = treapToArray(force(balancedTreapSort_(List.fromIter(xs.vals()), size)));
+      assert (got2.size() == size);
+      i := 0;
+      while (i < got.size()) { assert (got[i].0 == got2[i].0); i += 1 };
+      size += 7
+    };
+  };
+
   public func intoArray<X>(tree : ?SeqTree_<X>) : [(Symbol, X)] {
     if (tree == null) { return [] };
     reduceUp(@(tree!), [], func(s,x){[(s,x)]}, func(_,l,r){l # r})
@@ -907,13 +1462,116 @@ module {
   };
 
 
+  /// Sticky ancestors (^ticket(992); Matthew, 2026-12-07: "how about this idea for our level trees --- 'sticky ancestors'").
+  ///
+  ///    Above a threshold, the sticky level, a gap's node stays when its element is removed. An element whose symbol S has a
+  /// sticky level enters the input as two cells: a placeholder carrying S, whose gap is the sticky node and whose leaf is
+  /// #empty, and the element itself, carrying the first of S(1), S(2), ... whose level is not sticky (application, not `-`:
+  /// on number symbols `-` is subtraction). Removing the element removes only its own cell; the placeholder, and with it
+  /// the sticky node, stays. So the top of the tree, every gap at the sticky level or above, changes only when an element
+  /// with a sticky symbol is inserted, never when one is removed; it depends on the elements ever present, not only on those
+  /// present now.
+  ///
+  ///    The threshold is the cell `levelTree(stickyLevel)`, read with `peek`, so choosing it records no dependency; absent,
+  /// nothing is sticky and every structure here is what it was. A level is four geometric samples packed six bits apiece,
+  /// the first in the top field, so a sticky level of L means a first sample of L or more: about 2^-L of the symbols.
+  func stickyThreshold() : ?Nat {
+    switch (A.peek(`levelTree(`stickyLevel))) { case (?n) ?n; case _ null }
+  };
+
+  /// Make gaps whose symbol's first geometric sample is `l` or more sticky, in what follows. Set it in every run compared.
+  public func setStickyLevel(l : Nat) {
+    let _ = `levelTree(`stickyLevel) := l * 262144;
+  };
+
+  /// A symbol is a placeholder's: its level is sticky.
+  public func isSticky(s : Symbol) : Bool {
+    switch (stickyThreshold()) { case (?h) Prim.symbolLevel(s) >= h; case null false }
+  };
+
+  /// The symbol an element's own cell carries: its own, or, when that is sticky, the first of S(1), S(2), ... that is not.
+  public func stickySymbol(s : Symbol) : Symbol {
+    if (isSticky(s)) deriveNormal(s, 1) else s
+  };
+
+  func deriveNormal(s : Symbol, k : Nat) : Symbol {
+    let d = s(k);
+    if (isSticky(d)) deriveNormal(s, k + 1) else d
+  };
+
+  /// The input with each sticky element split in two: its placeholder, then itself under its derived symbol.
+  public func stickyInput<X>(a : [(Symbol, X)]) : [(Symbol, X)] {
+    stickyInputFrom(a, 0, [])
+  };
+
+  func stickyInputFrom<X>(a : [(Symbol, X)], i : Nat, out : [(Symbol, X)]) : [(Symbol, X)] {
+    if (i >= a.size()) { return out };
+    let (s, x) = a[i];
+    stickyInputFrom(a, i + 1, if (isSticky(s)) (out # [(s, x), (stickySymbol(s), x)]) else (out # [(s, x)]))
+  };
+
+  /// A cell's leaf: #empty for a placeholder, else its element. The one place a leaf is made from a list.
+  func leafOf<X>(symbol : Symbol, element : X) : SeqTree_<X> {
+    if (isSticky(symbol)) { symbol-`element := #empty } else { symbol-`element := #element {symbol; element} }
+  };
+
+  /// With placeholders in the input, every sort still gives each element once, in order, and no placeholder; removing a
+  /// sticky element's own cell leaves the rest sorted; and with no sticky level the input is what it was.
+  #[test]
+  public func testStickyAncestors() {
+    for (size in [1, 5, 12, 26, 40].vals()) {
+      let xs = R.generateRandomInput(10, size);
+      A.reset();
+      assert (stickyInput(xs).size() == size);
+      A.reset();
+      setStickyLevel(2);
+      let input = stickyInput(xs);
+      let n = input.size();
+      // lazy merge sort over the level tree
+      let t = fromList(List.fromIter(input.vals()));
+      let (got, _) = LazyList.takeN_(lazyMergeSort_(t), n);
+      assert (got.size() == size);
+      var i = 1;
+      while (i < got.size()) { assert (got[i - 1].2 <= got[i].2); i += 1 };
+      // balanced, and the treap unions
+      A.reset();
+      setStickyLevel(2);
+      let (got2, _) = LazyList.takeN_(balancedMergeSort_(List.fromIter(input.vals()), n), n);
+      assert (got2.size() == size);
+      A.reset();
+      setStickyLevel(2);
+      assert (treapToArray(force(lazyTreapSort_(fromList(List.fromIter(input.vals()))))).size() == size);
+      A.reset();
+      setStickyLevel(2);
+      assert (treapToArray(force(balancedTreapSort_(List.fromIter(input.vals()), n))).size() == size);
+      // remove the first sticky element's own cell, keeping its placeholder
+      for ((sym, x) in xs.vals()) {
+        if (isSticky(sym)) {
+          A.reset();
+          setStickyLevel(2);
+          let own = stickySymbol(sym);
+          let list = List.fromIter(input.vals());
+          do ? {
+            let editor = List.Edit.cursor(list!.next);
+            let editor = List.Edit.gotoSymbol(editor, own)!;
+            List.Edit.remove(editor);
+          };
+          let (got3, _) = LazyList.takeN_(lazyMergeSort_(fromList(list)), n);
+          assert (got3.size() == size - 1);
+          return ();
+        }
+      };
+    };
+    A.reset();
+  };
+
   #[listing]
   public func fromList<X>(list : List<X>) : ?SeqTree_<X> {
     do ? {
       let {symbol; element; next} = list!;
       let level = Prim.symbolLevel symbol;
       let nilList = `(nilList) := null;
-      let (tree, nilList_) = fromListRec(next, symbol-`element := #element {symbol; element}, null, nilList);
+      let (tree, nilList_) = fromListRec(next, leafOf(symbol, element), null, nilList);
       assert (nilList == nilList_);
       tree
     }
@@ -926,7 +1584,7 @@ module {
       case (?{symbol; element; next}) {
         let level = Prim.symbolLevel symbol;
         if (levelLte(level, parentLevel)) {
-          let rightLeft = symbol-`element := #element {symbol; element};
+          let rightLeft = leafOf(symbol, element);
           let (right, next) = force (symbol-`rec1 := thunk { fromListRec(next, rightLeft, ?level, nil) });
           let left = symbol-`binary := #binary {symbol; level; left; right};
           force ( symbol-`rec2 := thunk { fromListRec(next, left, parentLevel, nil) } );

@@ -1072,6 +1072,9 @@ pub enum PrimFunction {
     ArraySlice,
     ArrayConcat,
     ArraySort,
+    /// Microseconds since the process began, for benches that time their own steps (^ticket(1003)); not deterministic, so
+    /// only for code outside the graph's memoized thunks. 0 where there is no clock (wasm).
+    ClockMicros,
     AdaptonScratch,
     SymbolHash,
     IntoSymbol,
@@ -1113,6 +1116,7 @@ impl PrimFunction {
             "\"arraySlice\"" => ArraySlice,
             "\"arrayConcat\"" => ArrayConcat,
             "\"arraySort\"" => ArraySort,
+            "\"clockMicros\"" => ClockMicros,
             "\"adaptonScratch\"" => AdaptonScratch,
             "\"symbolHash\"" => SymbolHash,
             "\"intoSymbol\"" => IntoSymbol,

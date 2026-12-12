@@ -83,6 +83,11 @@ pub fn call_prim_function<A: Active>(
         ArraySlice => array::slice(active, args),
         ArrayConcat => array::concat(active, args),
         ArraySort => array::sort(active, args),
+        ClockMicros => {
+            crate::vm_jit::clock_tick();
+            *active.cont() = Cont::Value_(Value::Nat(clock_micros().into()).into());
+            Ok(Step {})
+        }
         SymbolLevel => {
             if let Ok(symbol) = args.as_ref().into_sym_or(()) {
                 //let level = geometric_levels::<4>(hash);
@@ -481,7 +486,6 @@ mod collection {
         use super::super::*;
         use crate::{Share, value::Collection};
         use fumola_syntax::shared::FastClone;
-        use im_rc::vector;
 
         pub fn new<A: Active>(active: &mut A, v: Value_) -> Result<Step, Interruption> {
             if let Some(_) = crate::vm_match::pattern_matches_temps(&Pat::Literal(Literal::Unit), v)
@@ -512,7 +516,7 @@ mod collection {
                 // Note for later: immutable map updates are adding extra overhead here
                 // We could probably just tolerate this and use `Dynamic` values for performance-critical situations
                 let hm = Value::Collection(Collection::HashMap(hm));
-                let ret = Value::Tuple(vector![hm.share(), old.share()]);
+                let ret = Value::Tuple(crate::tup![hm.share(), old.share()]);
                 *active.cont() = cont_value(ret);
                 Ok(Step {})
             } else {
@@ -558,7 +562,7 @@ mod collection {
                     }
                 };
                 let hm = Value::Collection(Collection::HashMap(hm));
-                let ret = Value::Tuple(vector![hm.share(), old.share()]);
+                let ret = Value::Tuple(crate::tup![hm.share(), old.share()]);
                 *active.cont() = cont_value(ret);
                 Ok(Step {})
             } else {
@@ -608,7 +612,7 @@ mod array {
     pub fn pop_back<A: Active>(active: &mut A, args: Value_) -> Result<Step, Interruption> {
         if let Value::Array(m, mut vs) = args.get() {
             let last = vs.pop_back().ok_or(Interruption::IndexOutOfBounds)?;
-            answer(active, Value::Tuple(im_rc::vector![Value::Array(m, vs).share(), last]))
+            answer(active, Value::Tuple(crate::tup![Value::Array(m, vs).share(), last]))
         } else {
             type_mismatch!(file!(), line!())
         }
@@ -623,7 +627,7 @@ mod array {
                 return Err(Interruption::IndexOutOfBounds);
             }
             let right = left.split_off(i);
-            answer(active, Value::Tuple(im_rc::vector![Value::Array(m.clone(), left).share(), Value::Array(m, right).share()]))
+            answer(active, Value::Tuple(crate::tup![Value::Array(m.clone(), left).share(), Value::Array(m, right).share()]))
         } else {
             type_mismatch!(file!(), line!())
         }
@@ -713,4 +717,18 @@ mod array {
             type_mismatch!(file!(), line!())
         }
     }
+}
+
+/// Microseconds since the first call (^ticket(1003)): a monotonic clock for benches; 0 in a browser's wasm, which has
+/// no `Instant`. WASI has one (^ticket(1004): the runtime itself timed as Wasm, under wasmtime).
+#[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
+fn clock_micros() -> u64 {
+    use std::sync::OnceLock;
+    use std::time::Instant;
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_micros() as u64
+}
+#[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
+fn clock_micros() -> u64 {
+    0
 }

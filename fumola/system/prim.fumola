@@ -157,4 +157,8 @@ module {
     public func arrayConcat(a, b) { prim "arrayConcat" (a, b) };
     public func arraySort(a) { prim "arraySort" a };
 
+    // A clock, in microseconds since the process began: for benches that
+    // time their own steps, outside memoized thunks (not deterministic).
+    public func clockMicros() { prim "clockMicros" () };
+
 }

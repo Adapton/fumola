@@ -10,6 +10,7 @@ pub mod package;
 #[doc(hidden)]
 pub mod proc_macro;
 mod serde_utils;
+pub mod arr;
 pub mod value;
 
 pub mod format;
@@ -18,6 +19,7 @@ mod format_utils;
 pub mod vm_big;
 pub mod vm_core;
 pub mod vm_def;
+pub mod vm_jit;
 pub mod vm_match;
 pub mod vm_ops;
 pub mod vm_prim;
