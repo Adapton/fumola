@@ -83,6 +83,10 @@ pub fn call_prim_function<A: Active>(
         ArraySlice => array::slice(active, args),
         ArrayConcat => array::concat(active, args),
         ArraySort => array::sort(active, args),
+        RssKb => {
+            *active.cont() = Cont::Value_(Value::Nat(rss_kb().into()).into());
+            Ok(Step {})
+        }
         ClockMicros => {
             crate::vm_jit::clock_tick();
             *active.cont() = Cont::Value_(Value::Nat(clock_micros().into()).into());
@@ -730,5 +734,18 @@ fn clock_micros() -> u64 {
 }
 #[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
 fn clock_micros() -> u64 {
+    0
+}
+
+/// The process's resident memory now, in KiB, from /proc/self/statm (its second field, pages); 0 where it cannot be read.
+pub fn rss_kb() -> u64 {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Ok(s) = std::fs::read_to_string("/proc/self/statm") {
+            if let Some(pages) = s.split_whitespace().nth(1).and_then(|x| x.parse::<u64>().ok()) {
+                return pages * 4;
+            }
+        }
+    }
     0
 }

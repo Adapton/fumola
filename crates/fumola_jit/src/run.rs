@@ -138,6 +138,9 @@ pub fn main(m: &super::Module) -> Result<Value_, String> {
     w(linker.func_wrap("fumola", "prim", |mut c: Caller<'_, Host>, id: i32, a: i64| -> wasmtime::Result<i64> {
         let h = c.data_mut();
         let name = h.prims[id as usize].clone();
+        if name == "RssKb" {
+            return Ok(h.enc(Value::Nat(BigUint::from(fumola_semantics::vm_prim::rss_kb())).share()));
+        }
         if name == "ClockMicros" {
             let us = h.start.elapsed().as_micros() as u64;
             return Ok(h.enc(Value::Nat(BigUint::from(us)).share()));

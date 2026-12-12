@@ -327,6 +327,7 @@ impl ToDoc for PrimFunction {
             PrimFunction::ArrayConcat => str("\"arrayConcat\""),
             PrimFunction::ArraySort => str("\"arraySort\""),
             PrimFunction::ClockMicros => str("\"clockMicros\""),
+            PrimFunction::RssKb => str("\"rssKb\""),
             PrimFunction::IntoSymbol => str("\"intoSymbol\""),
             PrimFunction::WriteFile => str("\"writeFile\""),
             PrimFunction::RustDebugText => str("\"rustDebugText\""),

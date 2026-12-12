@@ -1075,6 +1075,9 @@ pub enum PrimFunction {
     /// Microseconds since the process began, for benches that time their own steps (^ticket(1003)); not deterministic, so
     /// only for code outside the graph's memoized thunks. 0 where there is no clock (wasm).
     ClockMicros,
+    /// The process's resident memory now, in KiB (/proc/self/statm), for benches that follow their own memory edit by edit
+    /// (^report(92)); not deterministic, so only outside the graph's memoized thunks. 0 where there is none (wasm).
+    RssKb,
     AdaptonScratch,
     SymbolHash,
     IntoSymbol,
@@ -1117,6 +1120,7 @@ impl PrimFunction {
             "\"arrayConcat\"" => ArrayConcat,
             "\"arraySort\"" => ArraySort,
             "\"clockMicros\"" => ClockMicros,
+            "\"rssKb\"" => RssKb,
             "\"adaptonScratch\"" => AdaptonScratch,
             "\"symbolHash\"" => SymbolHash,
             "\"intoSymbol\"" => IntoSymbol,

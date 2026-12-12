@@ -29,7 +29,48 @@ OUT_TREE = f"M.chunkStreamTreeUpTo(force (force sorted_), {int(DEMAND)})" if DEM
 # run: the plain merge sort from scratch, as always, and a plain scan for the least from scratch ("pmin").
 MIN = bool(os.environ.get("MIN"))
 if MIN: OUT_TREE = "M.reduceUp(@((force tree_)!), null, chunkMin, minOf2)"
-removals = "".join(f'  let out = out # " " # debug_show({p}) # ":" # one({p});\n' for p in positions)
+COMPOUND = bool(os.environ.get("COMPOUND"))
+removals = "".join(f'  let out = out # " " # debug_show({p}) # ":" # {"kept" if COMPOUND else "one"}({p});\n' for p in positions)
+# (COMPOUND=1 ARM=plain, ^report(92)'s memory) the plain arm: the same input and removals, each kept; after each, the
+# whole input sorted again by the plain merge sort, its result kept as a live program would show it; the time and the
+# process's resident memory after each
+if os.environ.get("ARM") == "plain":
+    rem = "".join(f'  let (cur, last, note) = again(cur, {p});\n  let out = out # " " # debug_show({p}) # ":" # note;\n' for p in positions)
+    print(f'''import M "fumola/collections/levelTree";
+import R "fumola/collections/randomInput";
+import MS "fumola/examples/mergeSort/mergeSort";
+do {{
+  let mk = MS.{MK}; let le = MS.{LE};
+  func keyed(a : [(Symbol, Nat)], i : Nat, acc : [(Symbol, {TY})]) : [(Symbol, {TY})] {{ if (i >= a.size()) acc else keyed(a, i + 1, prim "arrayPushBack" (acc, (a[i].0, mk(a[i].1)))) }};
+  func vals(a : [(Symbol, {TY})], i : Nat, acc : [{TY}]) : [{TY}] {{ if (i >= a.size()) acc else vals(a, i + 1, prim "arrayPushBack" (acc, a[i].1)) }};
+  func without(a : [(Symbol, {TY})], s : Symbol, i : Nat, acc : [(Symbol, {TY})]) : [(Symbol, {TY})] {{ if (i >= a.size()) acc else if (a[i].0 == s) without(a, s, i + 1, acc) else without(a, s, i + 1, prim "arrayPushBack" (acc, a[i])) }};
+  func mergeInto(l : [{TY}], r : [{TY}], i : Nat, j : Nat, acc : [{TY}]) : [{TY}] {{
+    if (i >= l.size()) prim "arrayConcat" (acc, prim "arraySlice" (r, j, r.size()))
+    else if (j >= r.size()) prim "arrayConcat" (acc, prim "arraySlice" (l, i, l.size()))
+    else if (le(l[i], r[j])) mergeInto(l, r, i + 1, j, prim "arrayPushBack" (acc, l[i]))
+    else mergeInto(l, r, i, j + 1, prim "arrayPushBack" (acc, r[j]))
+  }};
+  func plainSort(a : [{TY}]) : [{TY}] {{
+    if (a.size() <= 1) a else {{ let (l, r) = prim "arraySplitAt" (a, a.size() / 2); mergeInto(plainSort(l), plainSort(r), 0, 0, []) }}
+  }};
+  let clock = func() : Nat {{ prim "clockMicros" () }};
+  let raw = R.generateRandomInput(10, {size});
+  let cur0 = keyed(raw, 0, []);
+  let tp0 = clock();
+  let first = plainSort(vals(cur0, 0, []));
+  let tp1 = clock();
+  func again(cur : [(Symbol, {TY})], p : Nat) : ([(Symbol, {TY})], [{TY}], Text) {{
+    let t0 = clock();
+    let c2 = without(cur, raw[p].0, 0, []);
+    let sorted = plainSort(vals(c2, 0, []));
+    let t1 = clock();
+    (c2, sorted, debug_show((t1 - t0, sorted.size(), prim "rssKb" ())))
+  }};
+  let cur = cur0; let last = first;
+  let out = "chunks 0 cells 0 nodes 0 plain " # debug_show(tp1 - tp0) # " native 0 build 0 rss0 " # debug_show(prim "rssKb" ()) # " kept";
+{rem}  out
+}}''')
+    sys.exit(0)
 print(f'''import A "fumola/system/adapton";
 import M "fumola/collections/levelTree";
 import List "fumola/collections/List";
@@ -107,10 +148,20 @@ do {{
         # check(got)
     }})
   }};
+  // (COMPOUND=1, ^report(92)'s memory: each removal kept, one after another, no scratch) a removal and the demand forced
+  // again, then the time, the graph's nodes and the process's resident memory (KiB)
+  let kept = func(p : Nat) : Text {{
+    let s = M.stickySymbol(raw[p].0);
+    let t0 = clock();
+    M.chunkRemove(head, s);
+    let _ = force outTree_;
+    let tr = clock();
+    debug_show((tr - t0, A.Native.size(A.Native.nodeValsNow()), prim "rssKb" ()))
+  }};
   let shape = M.treeShape(force tree_);
   let stableNote = {'"stable " # (if (out0.size() == plainSorted.size() and sameAt(out0, plainSorted, 0)) "yes " else "NO ") #' if os.environ.get("STABLE") else '""  #'} "";
   let out = stableNote # "shape " # debug_show(shape.0) # " " # debug_show(shape.1) # " " # debug_show(shape.2) # " chunks " # debug_show(chunks.size()) # " cells " # debug_show(cellsOut) # " nodes " # debug_show(built)
     # " plain " # debug_show(tp1 - tp0) # " pmin " # debug_show(tq1 - tq0) # " native 0 build " # debug_show(tb1 - tb0) # (if ok0 "" else " WRONG")
-    # " root " # debug_show(rootAt) # ":" # one(rootAt);
+    # " rss0 " # debug_show(prim "rssKb" ()) # {"\" kept\"" if COMPOUND else "\" root \" # debug_show(rootAt) # \":\" # one(rootAt)"};
 {removals}  out
 }}''')

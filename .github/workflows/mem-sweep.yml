@@ -1,0 +1,53 @@
+name: Report 92's memory over edits
+
+# ^report(92): each approach's time and memory over a series of kept edits (tools/mem-sweep.py): the plain sort sorting
+# again after each, the DCG sort at d = 1, 12,500 and all (K = 8; all at K = 12 too), the least by reduceUp (K = 8);
+# 50k, nat, compiled, 100 removals, 2 rounds.
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "exp/1017-*" ]
+    paths:
+      - "tools/mem-sweep.py"
+      - ".github/workflows/mem-sweep.yml"
+
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install latest nightly
+        uses: actions-rs/toolchain@v1
+        with:
+          toolchain: nightly
+          override: true
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: jit-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: jit-${{ runner.os }}-
+      - name: Build
+        run: cargo build --release -p fumola_jit --features run --bin fumola-mixed
+      - name: Smoke (300 elements, every arm, 3 kept removals)
+        env:
+          RUST_MIN_STACK: "1073741824"
+        run: |
+          ulimit -s unlimited
+          ROUNDS=1 COUNT=3 python3 tools/mem-sweep.py target/release/fumola-mixed 300 | tee smoke.jsonl
+          python3 -c "import json,sys; rs=[json.loads(l) for l in open('smoke.jsonl') if '\"arm\"' in l]; bad=[r for r in rs if not r['ok']]; print(len(rs),'arms,',len(bad),'bad'); [print(r['arm'], r['err'][-400:]) for r in bad]; sys.exit(1 if bad or not rs else 0)"
+      - name: The sweep
+        env:
+          RUST_MIN_STACK: "1073741824"
+        run: |
+          set -o pipefail
+          ulimit -s unlimited
+          ROUNDS=2 COUNT=100 timeout 8000 python3 tools/mem-sweep.py target/release/fumola-mixed 50000 2>&1 | tee report92-mem.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: report92-mem
+          path: report92-mem.jsonl
