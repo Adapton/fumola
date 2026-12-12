@@ -1,0 +1,61 @@
+name: Correctness (^ticket(1048))
+# Every result of report 92's programs checked element for element against a sort from scratch: scratch removals
+# (each from the first run) and kept removals (one after another, CHECK=1), at several K and demands, the two
+# sequences that broke adapton-rs 0.1.0 among them; performance mode (report 92's) and history mode, compiled and not.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'crates/fumola_semantics/src/lib/adapton/**'
+      - 'fumola/collections/levelTree.fumola'
+      - 'tools/cmp-sweep.py'
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install latest nightly
+        uses: actions-rs/toolchain@v1
+        with:
+          toolchain: nightly
+          override: true
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: jit-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: jit-${{ runner.os }}-
+      - name: Build
+        run: cargo build --release -p fumola_jit --features run --bin fumola-mixed
+      - name: Check
+        env:
+          RUST_MIN_STACK: "1073741824"
+        run: |
+          ulimit -s unlimited
+          fails=0
+          go() {  # label, env..., then: size K positions
+            label="$1"; shift
+            out=$(env "$@" timeout 1500 target/release/fumola-mixed --log-warn eval "$(cat g.fumola)" -i $(find fumola -name '*.fumola' | sort) 2>&1 | tail -2)
+            if echo "$out" | grep -q ' chunks [0-9]' && ! echo "$out" | grep -q WRONG; then echo "ok    $label"; else echo "WRONG $label"; echo "$out" | tail -c 600; fails=$((fails+1)); fi
+          }
+          seq0_257=$(seq -s, 0 257)
+          for perf in 1 0; do for jit in 0 1; do
+            m="perf=$perf jit=$jit"
+            # the two sequences that broke adapton-rs 0.1.0: n 60, K 1, sticky K+3, two front removals; n 300, K 3, 0..257
+            FRAC=all COMPOUND=1 CHECK=1 SHAPE=balanced CMP=nat STICKY=4 python3 tools/cmp-sweep.py inductive 60 1 at:0,1 > g.fumola; go "$m kept n60 K1 #all 0,1" FUMOLA_PERF=$perf FUMOLA_JIT=$jit
+            for d in all frac:0.25; do
+              FRAC=$d COMPOUND=1 CHECK=1 SHAPE=balanced CMP=nat STICKY=6 python3 tools/cmp-sweep.py inductive 300 3 at:$seq0_257 > g.fumola; go "$m kept n300 K3 $d 0..257" FUMOLA_PERF=$perf FUMOLA_JIT=$jit
+            done
+            # kept and scratch removals, report 92's removal picker, several K and demands
+            at=at:$(python3 -c "import random; print(','.join(map(str, sorted(random.Random(7).sample(range(1, 3000), 60)))))")
+            for k in 4 6 8; do for d in one frac:0.1 frac:0.25 all; do
+              FRAC=$d COMPOUND=1 CHECK=1 SHAPE=balanced CMP=nat STICKY=$((k+8)) python3 tools/cmp-sweep.py inductive 3000 $k $at > g.fumola; go "$m kept n3000 K$k $d" FUMOLA_PERF=$perf FUMOLA_JIT=$jit
+              FRAC=$d SHAPE=balanced CMP=nat STICKY=$((k+8)) python3 tools/cmp-sweep.py inductive 3000 $k $at > g.fumola; go "$m scratch n3000 K$k $d" FUMOLA_PERF=$perf FUMOLA_JIT=$jit
+            done
+            MIN=1 FRAC=one COMPOUND=1 CHECK=1 SHAPE=balanced CMP=nat STICKY=$((k+8)) python3 tools/cmp-sweep.py inductive 3000 $k $at > g.fumola; go "$m kept n3000 K$k minimum" FUMOLA_PERF=$perf FUMOLA_JIT=$jit
+            done
+          done; done
+          echo "failures: $fails"
+          [ $fails -eq 0 ]

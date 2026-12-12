@@ -1,0 +1,42 @@
+name: Correctness at report 92's size (^ticket(1048))
+# Report 92's memory sweep's own sequence (50,000 elements, its 100 removals, kept), every result checked against the
+# sort of what remains; the levels and demands it measured, and the minimum element; performance mode, compiled.
+on:
+  workflow_dispatch:
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: ["8 one", "8 frac:0.25", "8 all", "12 all", "8 min", "4 all"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install latest nightly
+        uses: actions-rs/toolchain@v1
+        with:
+          toolchain: nightly
+          override: true
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: jit-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: jit-${{ runner.os }}-
+      - name: Build
+        run: cargo build --release -p fumola_jit --features run --bin fumola-mixed
+      - name: Check
+        env:
+          RUST_MIN_STACK: "1073741824"
+          FUMOLA_PERF: "1"
+        run: |
+          ulimit -s unlimited
+          set -- ${{ matrix.arm }}; k=$1; d=$2
+          at=at:$(python3 -c "import random; print(','.join(map(str, sorted(random.Random(7).sample(range(1, 50000), 100)))))")
+          if [ "$d" = min ]; then extra="MIN=1"; d=one; else extra=""; fi
+          env $extra FRAC=$d COMPOUND=1 CHECK=1 SHAPE=balanced CMP=nat STICKY=$((k+8)) python3 tools/cmp-sweep.py inductive 50000 $k $at > g.fumola
+          out=$(timeout 3000 target/release/fumola-mixed --log-warn eval "$(cat g.fumola)" -i $(find fumola -name "*.fumola" | sort) 2>/dev/null | tail -2)
+          echo "$out" | tail -c 300
+          echo "$out" | grep -q ' chunks [0-9]' && ! echo "$out" | grep -q WRONG && echo "ok: K $k ${{ matrix.arm }}, 100 kept removals, every one checked"
