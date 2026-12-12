@@ -492,9 +492,36 @@ impl GraphicalState {
     ) -> Res<EdgeId> {
         let id = self.next_edge_id.clone();
         self.next_edge_id = self.next_edge_id.next();
+        let readers_key = (target.0.clone(), target.1.clone());
+        // (^ticket(1020), the component table after the shadowed-trace fix, 12-12: the edges still grew by 9.1 a kept
+        // removal, all of it the top level's own trace) the top level is no thunk, so nothing repairs it, and of its
+        // edges to one target only the newest matters, as what keeps that target read; in the performance mode a new
+        // top-level edge replaces the earlier ones to its target. Inside a thunk every edge stays: repair walks them all
+        if crate::vm_prim::perf_mode() && self.stack.is_empty() {
+            let stale: Vec<EdgeId> = self
+                .trace
+                .iter()
+                .filter(|eid| {
+                    self.edges.get(*eid).map_or(false, |e| {
+                        (e.target.0.clone(), e.target.1.clone()) == readers_key
+                    })
+                })
+                .cloned()
+                .collect();
+            if !stale.is_empty() {
+                self.trace = self
+                    .trace
+                    .iter()
+                    .filter(|eid| !stale.contains(eid))
+                    .cloned()
+                    .collect();
+                for eid in stale.iter() {
+                    self.remove_edge(eid);
+                }
+            }
+        }
         self.trace.push_back(id.clone());
         let source = self.current_node();
-        let readers_key = (target.0.clone(), target.1.clone());
         match self.edges_by_target.get_mut(&readers_key) {
             Some(edge_ids) => {
                 if !edge_ids.contains(&id) {
