@@ -224,7 +224,7 @@ do {{
   }};
   func lazyRun(cs : [(Symbol, [(Symbol, {TY})])], start : Nat, n : Nat) : ?LazyCell {{
     if (n == 0) null
-    else if (n <= 1) {{ if (cs[start].1.size() == 0) null else ?{{ chunk = plainSortP(swapPairs(cs[start].1, 0, [])); next = lazyNil }} }}
+    else if (n <= 1) {{ let leaf = cs[start].1; if (leaf.size() == 0) null else ?{{ chunk = plainSortP(swapPairs(leaf, 0, [])); next = lazyNil }} }}
     else {{
       let t = n / 3;
       let lo = if (t < 1) 1 else t;
