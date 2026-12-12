@@ -1,214 +1,79 @@
-//! Fumola's arrays in a fixed layout (^ticket(1005), rung 3 step 2).
+//! Fumola's arrays (^ticket(1005); ^report(92), Matthew, 2026-12-12: "let's use Vector from im_rc instead of raw arrays").
 //!
-//! An array is a length and a shared, contiguous buffer of elements:
-//!
-//! ```text
-//!   Arr  { buf: Rc<Buf>, len }        the array value: a prefix of the buffer
-//!   Buf  { used, cap, data }          #[repr(C)]: data[0..used] are elements
-//! ```
-//!
-//! Elements below `used` are never moved, and are changed only when the buffer has a single owner,
-//! so a borrowed reference to one stays valid while other arrays share the buffer. The buffer never
-//! grows in place (it is reallocated into a new buffer instead), so its `data` pointer is fixed for
-//! its whole life: compiled code can read `len`, then `data[i]`, with plain loads.
-//!
-//! What stays cheap, the way the persistent vector made it cheap:
-//! - pushing onto an array that ends where its buffer is used up appends in place, even when the
-//!   buffer is shared (the others see only their own prefix): an accumulator grows in amortized
-//!   O(1) whether or not the interpreter still holds the array it came from;
-//! - cloning, popping, and splitting off a prefix are O(1).
-//!
-//! What copies: pushing onto an array that is a strict prefix of its buffer (someone else pushed
-//! past it), setting an element of a shared buffer, a suffix, a slice and a concatenation.
+//! An array is an `im_rc::Vector` of values: a persistent, chunked tree, so splitting, slicing and concatenating share
+//! most of their structure, O(log n), where the contiguous buffer of acd12a6 (rung 3, step 2) copied a split's suffix,
+//! every slice and every concatenation. Cloning is O(1); a push, a pop and a set copy only the path they change.
+//! Compiled code reaches arrays through the host's calls, not by loads from a buffer, so the layout is free to change.
 
 use crate::value::Value_;
+use im_rc::Vector;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::cell::Cell;
 use std::hash::{Hash, Hasher};
-use std::mem::MaybeUninit;
-use std::rc::Rc;
 
-/// `arr![a, b, c]`: an array of these values, in a fixed layout.
-#[macro_export]
-macro_rules! arr {
-    ($($x:expr),* $(,)?) => { $crate::arr::Arr::from(vec![$($x),*]) };
-}
-
-/// `tup![a, b]`: a tuple's fields, held inline.
-#[macro_export]
-macro_rules! tup {
-    ($($x:expr),* $(,)?) => { <$crate::value::Tup as std::iter::FromIterator<_>>::from_iter([$($x),*]) };
-}
-
-#[repr(C)]
-pub struct Buf {
-    /// data[0..used] are initialized, and never move.
-    used: Cell<usize>,
-    cap: usize,
-    data: *mut Value_,
-}
-
-impl Buf {
-    fn with_capacity(cap: usize) -> Buf {
-        let cap = cap.max(4);
-        let v: Vec<MaybeUninit<Value_>> = Vec::with_capacity(cap);
-        let mut v = std::mem::ManuallyDrop::new(v);
-        let cap = v.capacity();
-        Buf {
-            used: Cell::new(0),
-            cap,
-            data: v.as_mut_ptr() as *mut Value_,
-        }
-    }
-    /// Appends at `used`. The caller has checked `used < cap`.
-    fn push_unchecked(&self, x: Value_) {
-        let u = self.used.get();
-        debug_assert!(u < self.cap);
-        unsafe { self.data.add(u).write(x) };
-        self.used.set(u + 1);
-    }
-}
-
-impl Drop for Buf {
-    fn drop(&mut self) {
-        unsafe {
-            let u = self.used.get();
-            for i in 0..u {
-                std::ptr::drop_in_place(self.data.add(i));
-            }
-            drop(Vec::<MaybeUninit<Value_>>::from_raw_parts(
-                self.data as *mut MaybeUninit<Value_>,
-                0,
-                self.cap,
-            ));
-        }
-    }
-}
-
-#[repr(C)]
+#[derive(Clone, Default)]
 pub struct Arr {
-    buf: Rc<Buf>,
-    len: usize,
-}
-
-impl Clone for Arr {
-    fn clone(&self) -> Arr {
-        Arr {
-            buf: self.buf.clone(),
-            len: self.len,
-        }
-    }
-}
-
-impl Default for Arr {
-    fn default() -> Arr {
-        Arr::new()
-    }
+    v: Vector<Value_>,
 }
 
 impl Arr {
     pub fn new() -> Arr {
-        Arr::with_capacity(4)
+        Arr { v: Vector::new() }
     }
-    pub fn with_capacity(cap: usize) -> Arr {
-        Arr {
-            buf: Rc::new(Buf::with_capacity(cap)),
-            len: 0,
-        }
+    /// (kept for callers: a persistent vector has no capacity to reserve)
+    pub fn with_capacity(_cap: usize) -> Arr {
+        Arr::new()
     }
     pub fn len(&self) -> usize {
-        self.len
+        self.v.len()
     }
     pub fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-    pub fn as_slice(&self) -> &[Value_] {
-        unsafe { std::slice::from_raw_parts(self.buf.data, self.len) }
+        self.v.is_empty()
     }
     pub fn get(&self, i: usize) -> Option<&Value_> {
-        self.as_slice().get(i)
+        self.v.get(i)
     }
-    pub fn iter(&self) -> std::slice::Iter<'_, Value_> {
-        self.as_slice().iter()
+    pub fn iter(&self) -> im_rc::vector::Iter<'_, Value_> {
+        self.v.iter()
     }
     pub fn last(&self) -> Option<&Value_> {
-        self.as_slice().last()
-    }
-    /// The buffer's address and the length: what compiled code reads with plain loads.
-    pub fn raw_parts(&self) -> (*const Value_, usize) {
-        (self.buf.data, self.len)
-    }
-    /// A fresh buffer holding this array's elements, with room for `extra` more.
-    fn reallocate(&mut self, extra: usize) {
-        let b = Buf::with_capacity((self.len + extra).max(2 * self.len));
-        for x in self.as_slice() {
-            b.push_unchecked(x.clone());
-        }
-        self.buf = Rc::new(b);
+        self.v.last()
     }
     pub fn push_back(&mut self, x: Value_) {
-        if self.len != self.buf.used.get() || self.len == self.buf.cap {
-            self.reallocate(1);
-        }
-        self.buf.push_unchecked(x);
-        self.len += 1;
+        self.v.push_back(x);
     }
     pub fn pop_back(&mut self) -> Option<Value_> {
-        if self.len == 0 {
-            return None;
-        }
-        let i = self.len - 1;
-        self.len = i;
-        // Sole owner, at the end of what is used: take the element out, so the buffer stops holding it.
-        if self.buf.used.get() == i + 1 {
-            if let Some(b) = Rc::get_mut(&mut self.buf) {
-                b.used.set(i);
-                return Some(unsafe { b.data.add(i).read() });
-            }
-        }
-        Some(unsafe { (*self.buf.data.add(i)).clone() })
+        self.v.pop_back()
     }
-    /// Keeps [0, at) here (sharing the buffer) and returns [at, len) as a new array.
+    /// Keeps [0, at) here and returns [at, len): both share the tree's nodes, O(log n).
     pub fn split_off(&mut self, at: usize) -> Arr {
-        assert!(at <= self.len, "split_off past the end");
-        let right: Arr = self.as_slice()[at..].iter().cloned().collect();
-        self.len = at;
-        right
+        assert!(at <= self.v.len(), "split_off past the end");
+        Arr {
+            v: self.v.split_off(at),
+        }
     }
+    /// The other array's elements after these: the two trees joined, O(log n).
     pub fn append(&mut self, other: Arr) {
-        if self.len != self.buf.used.get() || self.len + other.len > self.buf.cap {
-            self.reallocate(other.len);
-        }
-        for x in other.iter() {
-            self.buf.push_unchecked(x.clone());
-        }
-        self.len += other.len;
+        self.v.append(other.v);
     }
-    /// Replaces element i, in place when this array is the buffer's only owner.
+    /// Replaces element i, copying only the path to it when the tree is shared.
     pub fn set(&mut self, i: usize, x: Value_) -> Value_ {
-        assert!(i < self.len, "set past the end");
-        if Rc::get_mut(&mut self.buf).is_none() {
-            self.reallocate(0);
-        }
-        unsafe { std::ptr::replace(self.buf.data.add(i), x) }
+        assert!(i < self.v.len(), "set past the end");
+        self.v.set(i, x)
     }
 }
 
 impl std::ops::Index<usize> for Arr {
     type Output = Value_;
     fn index(&self, i: usize) -> &Value_ {
-        &self.as_slice()[i]
+        &self.v[i]
     }
 }
 
 impl FromIterator<Value_> for Arr {
     fn from_iter<I: IntoIterator<Item = Value_>>(it: I) -> Arr {
-        let it = it.into_iter();
-        let mut a = Arr::with_capacity(it.size_hint().0);
-        for x in it {
-            a.push_back(x);
+        Arr {
+            v: it.into_iter().collect(),
         }
-        a
     }
 }
 
@@ -220,30 +85,33 @@ impl From<Vec<Value_>> for Arr {
 
 impl<'a> IntoIterator for &'a Arr {
     type Item = &'a Value_;
-    type IntoIter = std::slice::Iter<'a, Value_>;
+    type IntoIter = im_rc::vector::Iter<'a, Value_>;
     fn into_iter(self) -> Self::IntoIter {
-        self.iter()
+        self.v.iter()
     }
 }
 
 impl IntoIterator for Arr {
     type Item = Value_;
-    type IntoIter = std::vec::IntoIter<Value_>;
+    type IntoIter = im_rc::vector::ConsumingIter<Value_>;
     fn into_iter(self) -> Self::IntoIter {
-        self.as_slice().to_vec().into_iter()
+        self.v.into_iter()
     }
 }
 
 impl PartialEq for Arr {
     fn eq(&self, other: &Arr) -> bool {
-        self.as_slice() == other.as_slice()
+        self.v == other.v
     }
 }
 impl Eq for Arr {}
 
 impl Hash for Arr {
     fn hash<H: Hasher>(&self, h: &mut H) {
-        self.as_slice().hash(h)
+        self.v.len().hash(h);
+        for x in self.v.iter() {
+            x.hash(h);
+        }
     }
 }
 
@@ -255,7 +123,7 @@ impl std::fmt::Debug for Arr {
 
 impl Serialize for Arr {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        self.as_slice().serialize(s)
+        s.collect_seq(self.v.iter())
     }
 }
 
@@ -284,20 +152,16 @@ mod tests {
     }
 
     #[test]
-    fn shared_push_appends_in_place_and_others_keep_their_prefix() {
+    fn a_clone_is_unchanged_by_pushes_to_the_other() {
         let mut a: Arr = (0..3).map(n).collect();
         let b = a.clone();
-        let p = a.raw_parts().0;
         a.push_back(n(3));
         assert_eq!(nats(&a), vec![0, 1, 2, 3]);
         assert_eq!(nats(&b), vec![0, 1, 2]);
-        assert_eq!(a.raw_parts().0, p, "appended in place");
-        // b is now a strict prefix: its push copies, and a is unchanged
         let mut b2 = b.clone();
         b2.push_back(n(9));
         assert_eq!(nats(&b2), vec![0, 1, 2, 9]);
         assert_eq!(nats(&a), vec![0, 1, 2, 3]);
-        assert_ne!(b2.raw_parts().0, p);
     }
 
     #[test]
@@ -316,7 +180,7 @@ mod tests {
         assert_eq!(
             nats(&keep),
             (0..10).collect::<Vec<_>>(),
-            "a shared buffer is copied before a set"
+            "a shared tree is unchanged by a set"
         );
         let mut u: Arr = (0..3).map(n).collect();
         u.set(1, n(7));
@@ -327,18 +191,17 @@ mod tests {
     }
 
     #[test]
-    fn many_pushes_through_growth() {
+    fn many_pushes_splits_and_appends() {
         let mut a = Arr::new();
-        let mut snaps = vec![];
-        for i in 0..1000 {
-            if i % 97 == 0 {
-                snaps.push(a.clone());
-            }
+        for i in 0..5000 {
             a.push_back(n(i));
         }
-        assert_eq!(nats(&a), (0..1000).collect::<Vec<_>>());
-        for (j, s) in snaps.iter().enumerate() {
-            assert_eq!(nats(s), (0..(j as u64 * 97)).collect::<Vec<_>>());
-        }
+        assert_eq!(a.len(), 5000);
+        let mut l = a.clone();
+        let r = l.split_off(2500);
+        assert_eq!(l.len() + r.len(), 5000);
+        l.append(r);
+        assert_eq!(nats(&l), nats(&a));
+        assert_eq!(nats(&a)[4999], 4999);
     }
 }
