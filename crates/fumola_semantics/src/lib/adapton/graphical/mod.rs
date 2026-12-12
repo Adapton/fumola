@@ -372,9 +372,10 @@ impl Node {
 fn history_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        std::env::var("FUMOLA_ADAPTON_HISTORY")
-            .map(|v| v != "0")
-            .unwrap_or(true)
+        !crate::vm_prim::perf_mode()
+            && std::env::var("FUMOLA_ADAPTON_HISTORY")
+                .map(|v| v != "0")
+                .unwrap_or(true)
     })
 }
 

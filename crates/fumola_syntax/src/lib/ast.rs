@@ -1078,6 +1078,8 @@ pub enum PrimFunction {
     /// The process's resident memory now, in KiB (/proc/self/statm), for benches that follow their own memory edit by edit
     /// (^report(92)); not deterministic, so only outside the graph's memoized thunks. 0 where there is none (wasm).
     RssKb,
+    /// Whether Fumola runs in its performance mode (FUMOLA_PERF=1): the library's counters skip their counting.
+    PerfMode,
     AdaptonScratch,
     SymbolHash,
     IntoSymbol,
@@ -1121,6 +1123,7 @@ impl PrimFunction {
             "\"arraySort\"" => ArraySort,
             "\"clockMicros\"" => ClockMicros,
             "\"rssKb\"" => RssKb,
+            "\"perfMode\"" => PerfMode,
             "\"adaptonScratch\"" => AdaptonScratch,
             "\"symbolHash\"" => SymbolHash,
             "\"intoSymbol\"" => IntoSymbol,

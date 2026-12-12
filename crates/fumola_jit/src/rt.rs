@@ -167,6 +167,7 @@ pub(crate) fn prim_parts(name: &str, parts: &[Value_]) -> anyhow::Result<Value_>
         }
         "ClockMicros" => Value::Nat(BigUint::from(0u32)).share(), // (replaced in the import, which has the clock)
         "RssKb" => Value::Nat(BigUint::from(0u32)).share(), // (replaced in the import, which reads the host's memory)
+        "PerfMode" => Value::Bool(false).share(), // (replaced in the import, which reads the host's environment)
         other => return err(&format!("the primitive {} is not in the compiled runtime yet", other)),
     })
 }

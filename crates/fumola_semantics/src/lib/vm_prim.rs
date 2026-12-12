@@ -83,6 +83,10 @@ pub fn call_prim_function<A: Active>(
         ArraySlice => array::slice(active, args),
         ArrayConcat => array::concat(active, args),
         ArraySort => array::sort(active, args),
+        PerfMode => {
+            *active.cont() = Cont::Value_(Value::Bool(perf_mode()).into());
+            Ok(Step {})
+        }
         RssKb => {
             *active.cont() = Cont::Value_(Value::Nat(rss_kb().into()).into());
             Ok(Step {})
@@ -759,4 +763,16 @@ pub fn rss_kb() -> u64 {
         }
     }
     0
+}
+
+/// Fumola's performance mode (^ticket(1019); Matthew, 2026-12-12: "an optimized (performance) mode for Fumola"): on when
+/// FUMOLA_PERF=1, read once. The graph keeps no history, puts skip the double-use check, and the library's counters
+/// (Counters.fumola, by `prim "perfMode"`) count nothing, so a timed run measures the graph, not its instruments.
+pub fn perf_mode() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("FUMOLA_PERF")
+            .map(|v| v == "1")
+            .unwrap_or(false)
+    })
 }

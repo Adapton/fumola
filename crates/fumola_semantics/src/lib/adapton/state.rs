@@ -99,7 +99,8 @@ impl Settings {
             force_begin_always_misses: false,
             force_end_forgets_result: false,
             put_matches_equal_values: true,
-            check_double_use: true,
+            // (^ticket(1019)) off in the performance mode
+            check_double_use: !crate::vm_prim::perf_mode(),
         }
     }
 }
