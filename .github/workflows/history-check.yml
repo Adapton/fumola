@@ -28,7 +28,13 @@ jobs:
           RUST_MIN_STACK: "1073741824"
         run: |
           ulimit -s unlimited
+          for stage in 1 2 3 4; do
+            echo "== stage $stage, FUMOLA_PERF=1 FUMOLA_JIT=0"
+            sed "s/STAGE/$stage/" tools/history-check.fumola > hc.fumola
+            FUMOLA_PERF=1 FUMOLA_JIT=0 timeout 1200 target/release/fumola-mixed --log-warn eval "$(cat hc.fumola)" -i $(find fumola -name '*.fumola' | sort) 2>&1 | tail -3
+          done
+          sed "s/STAGE/4/" tools/history-check.fumola > hc.fumola
           for perf in 1 0; do for jit in 0 1; do
             echo "== FUMOLA_PERF=$perf FUMOLA_JIT=$jit"
-            FUMOLA_PERF=$perf FUMOLA_JIT=$jit timeout 1200 target/release/fumola-mixed --log-warn eval "$(cat tools/history-check.fumola)" -i $(find fumola -name '*.fumola' | sort) 2>&1 | tail -3
+            FUMOLA_PERF=$perf FUMOLA_JIT=$jit timeout 1200 target/release/fumola-mixed --log-warn eval "$(cat hc.fumola)" -i $(find fumola -name '*.fumola' | sort) 2>&1 | tail -3
           done; done

@@ -18,7 +18,7 @@ do {
   };
   func plainSort(a : [Nat]) : [Nat] { if (a.size() <= 1) a else { let (l, r) = prim "arraySplitAt" (a, a.size() / 2); mergeInto(plainSort(l), plainSort(r), 0, 0, []) } };
   func sameAt(a : [Nat], b : [Nat], i : Nat) : Bool { if (i >= a.size()) true else if (a[i] == b[i]) sameAt(a, b, i + 1) else false };
-  func check(size : Nat, k : Nat, sa : Nat, mid : Nat, last : Nat) : Text {
+  func check(size : Nat, k : Nat, sa : Nat, mid : Nat, last : Nat, stage : Nat) : Text {
   M.setStickyLevel(k + sa);
   let raw = R.generateRandomInput(10, size);
   func valsFrom(i : Nat, acc : [Nat]) : [Nat] { if (i >= size) acc else valsFrom(i + 1, prim "arrayPushBack" (acc, mk(raw[i].1))) };
@@ -38,6 +38,13 @@ do {
   func agrees(got : [Nat], p : Nat) : Bool { let w = want(p); got.size() == w.size() and sameAt(got, w, 0) };
   func removeAt(head : Pointer<[(Symbol, Nat)]>, p : Nat) : () { M.chunkRemove(head, M.stickySymbol(raw[p].0)) };
   // (1)
+  if (stage == 1) { return "STAGE 1: plainSort " # debug_show(plainSort([3, 1, 2])) # ", want(0) size " # debug_show(want(0).size()) };
+  let (h1, t1) = fresh();
+  let v0 = demanded(t1);
+  if (stage == 2) { return "STAGE 2: first run " # debug_show(v0.size()) };
+  removeAt(h1, 0);
+  let v1 = demanded(t1);
+  if (stage == 3) { return "STAGE 3: after removing 0 " # debug_show(v1.size()) # " agrees " # debug_show(agrees(v1, 0)) };
   let (h1, t1) = fresh();
   let _ = demanded(t1);
   func each(p : Nat) : Text {
@@ -59,5 +66,5 @@ do {
     # "; minimal: after 0..mid " # (if okMid "ok" else "WRONG") # ", before last " # (if okBefore "ok" else "WRONG")
     # ", after last " # (if agrees(gotLast, last) "ok" else "WRONG") # " (got " # debug_show(gotLast.size()) # ", want " # debug_show(want(last).size()) # ")"
   };
-  check(60, 1, 3, 1, 1) # "\n" # check(300, 3, 3, 190, 257)
+  check(60, 1, 3, 1, 1, STAGE) # "\n" # check(300, 3, 3, 190, 257, STAGE)
 }
