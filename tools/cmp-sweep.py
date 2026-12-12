@@ -52,7 +52,10 @@ COMPOUND = bool(os.environ.get("COMPOUND"))
 # "coreSizes": name, entries, and with SIZES=bytes its JSON bytes); interpreted only
 SIZES = os.environ.get("SIZES")
 SIZES_TAIL = (' # " sizes " # debug_show(prim "coreSizes" (' + ("true" if SIZES == "bytes" else "false") + '))') if SIZES else ""
-removals = "".join(f'  let out = out # " " # debug_show({p}) # ":" # {"kept" if COMPOUND else "one"}({p});\n' for p in positions)
+# (^ticket(1048), CHECK=1 with COMPOUND=1) each kept removal is handed the removals so far, and its result checked
+# against the sort of what remains: a correctness run of the memory sweep's own sequence, apart from its measurement
+CHECK = bool(os.environ.get("CHECK"))
+removals = "".join(f'  let out = out # " " # debug_show({p}) # ":" # {"kept" if COMPOUND else "one"}({p}{", [" + ", ".join(map(str, sorted(positions[:i + 1]))) + "]" if COMPOUND and CHECK else ""});\n' for i, p in enumerate(positions))
 # (COMPOUND=1 ARM=plain, ^report(92)'s memory) the plain arm: the same input and removals, each kept; after each, the
 # whole input sorted again by the plain merge sort, its result kept as a live program would show it; the time and the
 # process's resident memory after each
@@ -267,7 +270,16 @@ do {{
   // (STABLE=1) the output equal to the plain merge sort's, element for element: both stable, so ties in input order
   let built = A.Native.size(A.Native.nodeValsNow());
   let cellsOut = {"0" if DEMAND or MIN else "M.chunkStreamCells(force (force sorted_), 0)"};
-  func check(got : [{TY}]) : Text {{ if ({"got.size() == 1" if MIN else "got.size() >= (if (want0 < size - 1) want0 else size - 1)" if DEMAND else "got.size() + 1 == size"} and sortedUnder(got, 0)) "" else "WRONG" }};
+  // (^ticket(1048)) a repair's result checked element for element against the sort from scratch of the edited input:
+  // the plain sort with one occurrence of the removed value taken out; the demanded prefix must start it (the whole
+  // output must equal it), the minimum must be its first
+  func dropOne(a : [{TY}], x : {TY}, i : Nat, dropped : Bool, acc : [{TY}]) : [{TY}] {{
+    if (i >= a.size()) acc else if ((not dropped) and a[i] == x) dropOne(a, x, i + 1, true, acc) else dropOne(a, x, i + 1, dropped, prim "arrayPushBack" (acc, a[i]))
+  }};
+  func agrees(got : [{TY}], w : [{TY}]) : Bool {{
+    {"got.size() == 1 and w.size() >= 1 and got[0] == w[0]" if MIN else ("got.size() == w.size()" if (not DEMAND or FRAC == "all") else "got.size() >= 1 and got.size() <= w.size()") + " and sameAt(got, w, 0)"}
+  }};
+  func check(got : [{TY}], p : Nat) : Text {{ if (agrees(got, dropOne(plainSorted, mk(raw[p].1), 0, false, []))) "" else "WRONG" }};
   let one = func(p : Nat) : Text {{
     let s = M.stickySymbol(raw[p].0);
     A.scratch(thunk {{
@@ -279,18 +291,20 @@ do {{
       let got = {"(switch treeNow { case (?v) [v]; case null [] })" if MIN else "M.chunkTreeVals(treeNow, [])" if DEMAND else "force output_"};
       let t1 = {"tr" if DEMAND or MIN else "clock()"};
       debug_show((t1 - t0, count(`forceBeginCacheMiss) - m0, count(`reevaluations) - r0, peekN(`chunkElements) - e0, peekN(`chunkMerged) - g0, tr - t0))
-        # check(got)
+        # check(got, p)
     }})
   }};
   // (COMPOUND=1, ^report(92)'s memory: each removal kept, one after another, no scratch) a removal and the demand forced
   // again, then the time, the graph's nodes and the process's resident memory (KiB)
-  let kept = func(p : Nat) : Text {{
+  {"func remaining(i : Nat, rem : [Nat], j : Nat, acc : [" + TY + "]) : [" + TY + "] { if (i >= size) acc else if (j < rem.size() and rem[j] == i) remaining(i + 1, rem, j + 1, acc) else remaining(i + 1, rem, j, prim \"arrayPushBack\" (acc, mk(raw[i].1))) };" if CHECK else ""}
+  let kept = func(p : Nat{", rem : [Nat]" if CHECK else ""}) : Text {{
     let s = M.stickySymbol(raw[p].0);
     let t0 = clock();
     M.chunkRemove(head, s);
-    let _ = force outTree_;
+    let now = force outTree_;
     let tr = clock();
     debug_show((tr - t0, A.Native.size(A.Native.nodeValsNow()), prim "rssKb" ())){SIZES_TAIL}
+    {("# (if (agrees(" + ("(switch now { case (?v) [v]; case null [] })" if MIN else "M.chunkTreeVals(now, [])" if DEMAND else "force output_") + ", plainSort(remaining(0, rem, 0, [])))) \"\" else \" WRONG\")") if CHECK else ""}
   }};
   let shape = M.treeShape(force tree_);
   let stableNote = {'"stable " # (if (out0.size() == plainSorted.size() and sameAt(out0, plainSorted, 0)) "yes " else "NO ") #' if os.environ.get("STABLE") else '""  #'} "";
