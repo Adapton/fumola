@@ -18,15 +18,15 @@ do {
   };
   func plainSort(a : [Nat]) : [Nat] { if (a.size() <= 1) a else { let (l, r) = prim "arraySplitAt" (a, a.size() / 2); mergeInto(plainSort(l), plainSort(r), 0, 0, []) } };
   func sameAt(a : [Nat], b : [Nat], i : Nat) : Bool { if (i >= a.size()) true else if (a[i] == b[i]) sameAt(a, b, i + 1) else false };
-  let size = 300; let k = 3;
-  M.setStickyLevel(k + 3);
+  func check(size : Nat, k : Nat, sa : Nat, mid : Nat, last : Nat) : Text {
+  M.setStickyLevel(k + sa);
   let raw = R.generateRandomInput(10, size);
   func valsFrom(i : Nat, acc : [Nat]) : [Nat] { if (i >= size) acc else valsFrom(i + 1, prim "arrayPushBack" (acc, mk(raw[i].1))) };
   // the sorted values with positions 0..=p removed
   func want(p : Nat) : [Nat] { plainSort(valsFrom(p + 1, [])) };
   func fresh() : (Pointer<[(Symbol, Nat)]>, Pointer<Nat>) {
     A.reset();
-    M.setStickyLevel(k + 3);
+    M.setStickyLevel(k + sa);
     let array = keyed(M.stickyInput(raw), 0, []);
     let chunks = M.chunkInput(array, k);
     let head = do within space `inputList { `inputHead := List.fromIter(chunks.vals()) };
@@ -34,28 +34,30 @@ do {
     let outTree_ = `OutTree := thunk { do within space `outputTree { M.chunkStreamTree(force (force sorted_)) } };
     (head, outTree_)
   };
-  func query(t : Pointer<Nat>) : [Nat] { M.chunkTreeVals(force t, []) };
+  func demanded(t : Pointer<Nat>) : [Nat] { M.chunkTreeVals(force t, []) };
   func ok(got : [Nat], p : Nat) : Bool { let w = want(p); got.size() == w.size() and sameAt(got, w, 0) };
   func removeAt(head : Pointer<[(Symbol, Nat)]>, p : Nat) : () { M.chunkRemove(head, M.stickySymbol(raw[p].0)) };
   // (1)
   let (h1, t1) = fresh();
-  let _ = query(t1);
+  let _ = demanded(t1);
   func each(p : Nat) : Text {
     if (p + 1 >= size) "none"
-    else { removeAt(h1, p); let got = query(t1); if (ok(got, p)) each(p + 1) else debug_show(p) # " (got " # debug_show(got.size()) # ", want " # debug_show(want(p).size()) # ")" }
+    else { removeAt(h1, p); let got = demanded(t1); if (ok(got, p)) each(p + 1) else debug_show(p) # " (got " # debug_show(got.size()) # ", want " # debug_show(want(p).size()) # ")" }
   };
   let first = each(0);
   // (2)
   let (h2, t2) = fresh();
-  let _ = query(t2);
+  let _ = demanded(t2);
   func removeRange(h : Pointer<[(Symbol, Nat)]>, p : Nat, q : Nat) : () { if (p < q) { removeAt(h, p); removeRange(h, p + 1, q) } };
-  removeRange(h2, 0, 190);
-  let ok190 = ok(query(t2), 189);
-  removeRange(h2, 190, 257);
-  let ok256 = ok(query(t2), 256);
-  removeAt(h2, 257);
-  let got257 = query(t2);
-  "HISTORY-CHECK queried-each: first wrong after removing 0..=" # first
-    # "; minimal: after 0..190 " # (if ok190 "ok" else "WRONG") # ", after 0..=256 " # (if ok256 "ok" else "WRONG")
-    # ", after 0..=257 " # (if ok(got257, 257) "ok" else "WRONG") # " (got " # debug_show(got257.size()) # ", want " # debug_show(want(257).size()) # ")"
+  removeRange(h2, 0, mid);
+  let okMid = ok(demanded(t2), mid - 1);
+  removeRange(h2, mid, last);
+  let okBefore = ok(demanded(t2), last - 1);
+  removeAt(h2, last);
+  let gotLast = demanded(t2);
+  "HISTORY-CHECK n " # debug_show(size) # " K " # debug_show(k) # " sticky K+" # debug_show(sa) # ": queried-each: first wrong after removing 0..=" # first
+    # "; minimal: after 0..mid " # (if okMid "ok" else "WRONG") # ", before last " # (if okBefore "ok" else "WRONG")
+    # ", after last " # (if ok(gotLast, last) "ok" else "WRONG") # " (got " # debug_show(gotLast.size()) # ", want " # debug_show(want(last).size()) # ")"
+  };
+  check(60, 1, 3, 1, 1) # "\n" # check(300, 3, 3, 190, 257)
 }
