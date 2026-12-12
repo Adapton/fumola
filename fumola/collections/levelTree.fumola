@@ -1200,23 +1200,46 @@ module {
   /// chunk count at the top, and the tree's build carries only the chunks it still needs
   public type Demand = { #one; #all; #fraction : Float; #count : Nat };
 
-  /// The chunks a demand asks for, of `total`; null for all, which needs no count
-  public func demandChunks(d : Demand, total : Nat) : ?Nat {
-    let atLeastOne = func(n : Nat) : Nat { if (n >= 1) n else 1 };
+  /// (Matthew, 2026-12-12: "yes, do this level-based stopping approach") a demand as a level bound: the tree is built
+  /// over the sorted stream until the first chunk whose symbol's level is above the bound, so whether a step stops
+  /// depends only on that chunk's own symbol. No step carries a count: each step's memo key holds across edits unless
+  /// the symbols themselves change, and nothing outside the graph decides where the prefix ends.
+  ///
+  /// Chunk symbols have levels from `k` up, each level above half as likely as the one below, so about 2^(L - k + 1)
+  /// chunks come before the first one above level L: #count(m) and #fraction(f) (m = f of `total` chunks) take the L
+  /// that makes that about m, and the prefix varies around m with the symbols' hashes. #one is the first chunk (null
+  /// here and handled apart); #all has no bound.
+  public func demandLevel(d : Demand, total : Nat, k : Nat) : ?Nat {
+    func log2Up(m : Nat, j : Nat, p : Nat) : Nat { if (p >= m) j else log2Up(m, j + 1, p * 2) };
+    func boundFor(m : Nat) : Nat { let j = log2Up(if (m >= 1) m else 1, 0, 1); if (k + j >= 1) k + j - 1 else 0 };
     switch d {
       case (#all) null;
-      case (#one) ?1;
-      case (#count(n)) ?atLeastOne(n);
-      case (#fraction(f)) ?atLeastOne(prim "floatToNat" (f * prim "natToFloat" total));
+      case (#one) null;
+      case (#count(m)) ?boundFor(m);
+      case (#fraction(f)) ?boundFor(prim "floatToNat" (f * prim "natToFloat" total));
     }
   };
 
-  /// The level tree over what a demand asks for, of a sorted chunk stream whose input had `total` chunks: all of it with
-  /// no count carried at all (chunkStreamTree); else the first chunks, counted in chunks (chunkStreamTreeUpToChunks)
-  public func chunkStreamTreeDemand<X>(c : ChunkList<X>, d : Demand, total : Nat) : ?SeqTree_<[(X, Symbol)]> {
-    switch (demandChunks(d, total)) {
-      case null chunkStreamTree(c);
-      case (?m) chunkStreamTreeUpToChunks(c, m);
+  /// The level tree over what a demand asks for, of a sorted chunk stream whose input had `total` chunks cut at level
+  /// `k`: #one the first chunk alone (its next cell not forced); #all the whole stream (chunkStreamTree); else the
+  /// stream up to the first chunk above the demand's level (chunkStreamTreeUpToLevel)
+  public func chunkStreamTreeDemand<X>(c : ChunkList<X>, d : Demand, total : Nat, k : Nat) : ?SeqTree_<[(X, Symbol)]> {
+    switch d {
+      case (#one) do ? { let cell = c!; outLeaf(cell.name, cell.chunk) };
+      case _ switch (demandLevel(d, total, k)) {
+        case null chunkStreamTree(c);
+        case (?l) chunkStreamTreeUpToLevel(c, l);
+      };
+    }
+  };
+
+  /// The level tree over a sorted chunk stream up to (not including) its first chunk after the first whose symbol's level
+  /// is above `l`: chunkStreamTree's own recursion, its top bounded by `l` instead of unbounded
+  public func chunkStreamTreeUpToLevel<X>(c : ChunkList<X>, l : Nat) : ?SeqTree_<[(X, Symbol)]> {
+    do ? {
+      let cell = c!;
+      let (tree, _) = chunkTreeRec(force(cell.next), outLeaf(cell.name, cell.chunk), ?l);
+      tree
     }
   };
 

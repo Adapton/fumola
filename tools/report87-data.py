@@ -26,8 +26,8 @@ def run(prog, jit):
     t = time.time()
     r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, env=dict(os.environ, FUMOLA_JIT=jit), timeout=3600)
     wall = time.time() - t
-    line = (re.findall(r'"(?:dchunks \d+ delems \d+ )?(?:shape \d+ \d+ \d+ )?chunks .*"', r.stdout) or [""])[-1]
-    head = {k: int(v) for k, v in re.findall(r"\b(dchunks|delems|chunks|cells|nodes|plain|pmin|ptmin|ptsort|native|build) (\d+)", line)}
+    line = (re.findall(r'"(?:dlevel \d+ delems \d+ )?(?:shape \d+ \d+ \d+ )?chunks .*"', r.stdout) or [""])[-1]
+    head = {k: int(v) for k, v in re.findall(r"\b(dlevel|delems|chunks|cells|nodes|plain|pmin|ptmin|ptsort|native|build) (\d+)", line)}
     sh = re.search(r"shape (\d+) (\d+) (\d+)", r.stdout)
     if sh: head.update(leaves=int(sh[1]), depth=int(sh[2]), root_left=int(sh[3]))
     reps = [[int(x) for x in t.split(", ")] for t in re.findall(r"\((\d+(?:, \d+){5})\)", line)]

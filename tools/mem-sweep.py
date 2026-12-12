@@ -23,8 +23,8 @@ for rnd in range(ROUNDS):
         cmd = ["/usr/bin/time", "-f", "RSS_KB %M", BIN, "--log-warn", "eval", prog, "-i", *MODS]
         t = time.time()
         r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, env=dict(os.environ, FUMOLA_JIT="1"), timeout=3600)
-        line = (re.findall(r'"(?:dchunks \d+ delems \d+ )?(?:shape \d+ \d+ \d+ )?chunks .*"', r.stdout) or [""])[-1]
-        head = {a: int(b) for a, b in re.findall(r"\b(dchunks|delems|chunks|nodes|plain|build|rss0) (\d+)", line)}
+        line = (re.findall(r'"(?:dlevel \d+ delems \d+ )?(?:shape \d+ \d+ \d+ )?chunks .*"', r.stdout) or [""])[-1]
+        head = {a: int(b) for a, b in re.findall(r"\b(dlevel|delems|chunks|nodes|plain|build|rss0) (\d+)", line)}
         edits = [[int(x) for x in m.split(", ")] for m in re.findall(r"\((\d+, \d+, \d+)\)", line)]
         peak = re.findall(r"RSS_KB (\d+)", r.stderr)
         print(json.dumps({"arm": name, "K": k, "round": rnd, "ok": len(edits) == COUNT and "WRONG" not in line, "exit": r.returncode, "wall_s": round(time.time() - t, 1),

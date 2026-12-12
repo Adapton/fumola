@@ -32,8 +32,10 @@ if FRAC:
         "#count(" + FRAC.split(":")[1] + ")" if FRAC.startswith("count:") else
         "#fraction(" + FRAC.split(":")[1] + ")" if FRAC.startswith("frac:") else None)
     assert DEMAND_SYM, ("FRAC is all, one, count:N or frac:F", FRAC)
-    DEMAND_CHUNKS = f"(switch (M.demandChunks({DEMAND_SYM}, chunks.size())) {{ case (?m) m; case null 0 }})"
-    OUT_TREE = f"M.chunkStreamTreeDemand(force (force sorted_), {DEMAND_SYM}, chunks.size())"
+    # (Matthew, 12-12: "yes, do this level-based stopping approach") the tree stops at the first chunk above a level, set
+    # from the demand: printed are that level (dlevel; none for one and all) and how many elements the tree holds
+    DEMAND_CHUNKS = f"(switch (M.demandLevel({DEMAND_SYM}, chunks.size(), k)) {{ case (?l) l; case null 0 }})"
+    OUT_TREE = f"M.chunkStreamTreeDemand(force (force sorted_), {DEMAND_SYM}, chunks.size(), k)"
     DEMAND = "1"  # (the checks below: a sorted prefix, equal to the plain sort's, at least one element)
 # (^ticket(1017), ^report(92); Matthew, 2026-12-12: "use reduceUp to find the min in the same levelTree that we are sorting")
 # MIN=1: the output is the least element, by M.reduceUp over the input's level tree of chunks (the tree the sort's
@@ -186,7 +188,7 @@ do {{
   let tp1 = clock();
   let tb0 = clock();
   let chunks = M.chunkInput(array, k);
-  {"let demandChunks : Nat = " + DEMAND_CHUNKS + ";" if FRAC else ""}
+  {"let demandLevel : Nat = " + DEMAND_CHUNKS + ";" if FRAC else ""}
   let head = do within space `inputList {{ `inputHead := List.fromIter(chunks.vals()) }};
   let tree_ = `LevelTreeFromList := thunk {{ do within space `inputTree {{ M.fromList(@(head)) }} }};
   let sorted_ = `Sorted := thunk {{ do within space `mergeSort {{ {SORT} }} }};
@@ -230,7 +232,7 @@ do {{
   }};
   let shape = M.treeShape(force tree_);
   let stableNote = {'"stable " # (if (out0.size() == plainSorted.size() and sameAt(out0, plainSorted, 0)) "yes " else "NO ") #' if os.environ.get("STABLE") else '""  #'} "";
-  let out = stableNote # {'"dchunks " # debug_show(demandChunks) # " delems " # debug_show(out0.size()) # " " #' if FRAC else ""} "shape " # debug_show(shape.0) # " " # debug_show(shape.1) # " " # debug_show(shape.2) # " chunks " # debug_show(chunks.size()) # " cells " # debug_show(cellsOut) # " nodes " # debug_show(built)
+  let out = stableNote # {'"dlevel " # debug_show(demandLevel) # " delems " # debug_show(out0.size()) # " " #' if FRAC else ""} "shape " # debug_show(shape.0) # " " # debug_show(shape.1) # " " # debug_show(shape.2) # " chunks " # debug_show(chunks.size()) # " cells " # debug_show(cellsOut) # " nodes " # debug_show(built)
     # " plain " # debug_show(tp1 - tp0) # " pmin " # debug_show(tq1 - tq0) # " ptmin " # debug_show(tt1 - tt0) # " ptsort " # debug_show(ts1 - ts0) # " native 0 build " # debug_show(tb1 - tb0) # (if ok0 "" else " WRONG")
     # " rss0 " # debug_show(prim "rssKb" ()) # {"\" kept\"" if COMPOUND else "\" root \" # debug_show(rootAt) # \":\" # one(rootAt)"};
 {removals}  out
