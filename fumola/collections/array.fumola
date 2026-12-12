@@ -1,15 +1,60 @@
 /// Arrays.
 ///
 ///    A home for the array primitives, so that no other module has to reach
-/// for `prim "..."` to use one. There is one so far, and the module exists as
-/// much to say where the next belongs.
+/// for `prim "..."` to use one. An array is a persistent vector (im_rc's,
+/// a relaxed radix-balanced tree): pushing and popping at the back,
+/// splitting, slicing and concatenating each cost O(log n) and share the
+/// rest, which is what a chunk of a sequence (Adapton/fumola#117) or a
+/// subproblem of a sort is cut and joined with.
 ///
 /// ----------------------------------------------------------------------------
 module {
 
-    /// The array without its last element, and that element.
-    ///
-    /// Answers a pair: `(everything but the last, the last)`.
+    /// The array with `x` after its last element.
+    public func pushBack(xs, x) { prim "arrayPushBack" (xs, x) };
+
+    /// The array without its last element, and that element: `(rest, last)`.
+    /// An empty array has none: ask its size first, as `List.Edit.previous`
+    /// does.
     public func popBack(xs) { prim "arrayPopBack" xs };
+
+    /// The first `i` elements, and the rest: `(left, right)`.
+    public func splitAt(xs, i) { prim "arraySplitAt" (xs, i) };
+
+    /// The elements from `lo` up to, not including, `hi`.
+    public func slice(xs, lo, hi) { prim "arraySlice" (xs, lo, hi) };
+
+    /// `xs`'s elements, then `ys`'s.
+    public func concat(xs, ys) { prim "arrayConcat" (xs, ys) };
+
+    /// The array sorted, stably: Nat, Int, booleans, symbols as far as Fumola
+    /// orders them, and tuples of these component by component, so an array
+    /// of `(element, symbol)` pairs sorts by its elements, symbols breaking
+    /// ties. Two elements it cannot order (a Nat and a Bool, two distinct `Id`
+    /// symbols) are a type mismatch.
+    public func sort(xs) { prim "arraySort" xs };
+
+    /// Each primitive on a small array, and the array unchanged after all of
+    /// them: they answer new arrays and share the old.
+    #[test]
+    func testArrayPrims() {
+      let a = [5, 3, 9, 1];
+      let (l, r) = splitAt(a, 2);
+      assert l == [5, 3];
+      assert r == [9, 1];
+      let (l0, r0) = splitAt(a, 0);
+      assert l0.size() == 0;
+      assert r0 == a;
+      assert slice(a, 1, 3) == [3, 9];
+      assert slice(a, 2, 2).size() == 0;
+      assert concat(l, r) == a;
+      assert pushBack(a, 7) == [5, 3, 9, 1, 7];
+      let (rest, last) = popBack(a);
+      assert rest == [5, 3, 9];
+      assert last == 1;
+      assert sort(a) == [1, 3, 5, 9];
+      assert sort([(2, 7), (1, 9), (2, 3)]) == [(1, 9), (2, 3), (2, 7)];
+      assert a == [5, 3, 9, 1];
+    };
 
 }

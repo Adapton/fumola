@@ -146,11 +146,15 @@ module {
     public func writeFile(x) { prim "writeFile" x };
 
     //
-    // NOT LISTED, because the runtime does not have it: `arrayPopBack`.
-    // `collections/array` wraps it and `List.Edit.previous` calls it, but
-    // `prim "arrayPopBack"` answers UnrecognizedPrim -- the use documents a
-    // primitive that is wanted and not yet implemented. It joins the list
-    // above when it exists.
+    // Arrays. Owned by `collections/array`: persistent vectors, so each of
+    // these but the sort costs O(log n) and shares the rest.
     //
+
+    public func arrayPushBack(a, x) { prim "arrayPushBack" (a, x) };
+    public func arrayPopBack(a) { prim "arrayPopBack" a };
+    public func arraySplitAt(a, i) { prim "arraySplitAt" (a, i) };
+    public func arraySlice(a, lo, hi) { prim "arraySlice" (a, lo, hi) };
+    public func arrayConcat(a, b) { prim "arrayConcat" (a, b) };
+    public func arraySort(a) { prim "arraySort" a };
 
 }
