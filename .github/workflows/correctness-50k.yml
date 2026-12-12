@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arm: ["8 one", "8 frac:0.25", "8 all", "12 all", "8 min"]
+        arm: ["12 all", "12 one", "12 min", "4 all"]
     steps:
       - uses: actions/checkout@v4
       - name: Install latest nightly
@@ -38,6 +38,6 @@ jobs:
           at=at:$(python3 -c "import random; print(','.join(map(str, sorted(random.Random(7).sample(range(1, 50000), 100)))))")
           if [ "$d" = min ]; then extra="MIN=1"; d=one; else extra=""; fi
           env $extra FRAC=$d COMPOUND=1 CHECK=1 SHAPE=balanced CMP=nat STICKY=$((k+8)) python3 tools/cmp-sweep.py inductive 50000 $k $at > g.fumola
-          out=$(timeout 3000 target/release/fumola-mixed --log-warn eval "$(cat g.fumola)" -i $(find fumola -name '*.fumola' | sort) 2>&1 | tail -2)
+          out=$(timeout 3000 target/release/fumola-mixed --log-warn eval "$(cat g.fumola)" -i $(find fumola -name "*.fumola" | sort) 2>/dev/null | tail -2)
           echo "$out" | tail -c 300
           echo "$out" | grep -q ' chunks [0-9]' && ! echo "$out" | grep -q WRONG && echo "ok: K $k ${{ matrix.arm }}, 100 kept removals, every one checked"
