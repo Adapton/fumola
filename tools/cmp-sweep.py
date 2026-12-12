@@ -55,7 +55,10 @@ SIZES_TAIL = (' # " sizes " # debug_show(prim "coreSizes" (' + ("true" if SIZES 
 # (^ticket(1048), CHECK=1 with COMPOUND=1) each kept removal is handed the removals so far, and its result checked
 # against the sort of what remains: a correctness run of the memory sweep's own sequence, apart from its measurement
 CHECK = bool(os.environ.get("CHECK"))
-removals = "".join(f'  let out = out # " " # debug_show({p}) # ":" # {"kept" if COMPOUND else "one"}({p}{", [" + ", ".join(map(str, sorted(positions[:i + 1]))) + "]" if COMPOUND and CHECK else ""});\n' for i, p in enumerate(positions))
+# (the removals so far are the first i + 1 of one array, written once: kept removals come in ascending order)
+if COMPOUND and CHECK: assert positions == sorted(positions), "CHECK=1 wants the kept removals in ascending order"
+REM_ALL = ("  let remAll : [Nat] = [" + ", ".join(map(str, positions)) + "];\n") if COMPOUND and CHECK else ""
+removals = "".join(f'  let out = out # " " # debug_show({p}) # ":" # {"kept" if COMPOUND else "one"}({p}{", " + str(i + 1) if COMPOUND and CHECK else ""});\n' for i, p in enumerate(positions))
 # (COMPOUND=1 ARM=plain, ^report(92)'s memory) the plain arm: the same input and removals, each kept; after each, the
 # whole input sorted again by the plain merge sort, its result kept as a live program would show it; the time and the
 # process's resident memory after each
@@ -127,7 +130,7 @@ do {{
   let count = func(c : Symbol) : Nat {{ @(`adapton(`counts)(c)) }};
   let peekN = func(c : Symbol) : Nat {{ switch (A.peek(c)) {{ case (?n) n; case _ 0 }} }};
   A.reset();
-{sticky}  let size = {size}; let k = {k};
+{sticky}{REM_ALL}  let size = {size}; let k = {k};
   let clock = func() : Nat {{ prim "clockMicros" () }};
   let raw = R.generateRandomInput(10, size);
   let array = keyed(M.stickyInput(raw), 0, []);
@@ -296,15 +299,15 @@ do {{
   }};
   // (COMPOUND=1, ^report(92)'s memory: each removal kept, one after another, no scratch) a removal and the demand forced
   // again, then the time, the graph's nodes and the process's resident memory (KiB)
-  {"func remaining(i : Nat, rem : [Nat], j : Nat, acc : [" + TY + "]) : [" + TY + "] { if (i >= size) acc else if (j < rem.size() and rem[j] == i) remaining(i + 1, rem, j + 1, acc) else remaining(i + 1, rem, j, prim \"arrayPushBack\" (acc, mk(raw[i].1))) };" if CHECK else ""}
-  let kept = func(p : Nat{", rem : [Nat]" if CHECK else ""}) : Text {{
+  {"func remaining(i : Nat, rem : [Nat], n : Nat, j : Nat, acc : [" + TY + "]) : [" + TY + "] { if (i >= size) acc else if (j < n and rem[j] == i) remaining(i + 1, rem, n, j + 1, acc) else remaining(i + 1, rem, n, j, prim \"arrayPushBack\" (acc, mk(raw[i].1))) };" if CHECK else ""}
+  let kept = func(p : Nat{", done : Nat" if CHECK else ""}) : Text {{
     let s = M.stickySymbol(raw[p].0);
     let t0 = clock();
     M.chunkRemove(head, s);
     let now = force outTree_;
     let tr = clock();
     debug_show((tr - t0, A.Native.size(A.Native.nodeValsNow()), prim "rssKb" ())){SIZES_TAIL}
-    {("# (if (agrees(" + ("(switch now { case (?v) [v]; case null [] })" if MIN else "M.chunkTreeVals(now, [])" if DEMAND else "force output_") + ", plainSort(remaining(0, rem, 0, [])))) \"\" else \" WRONG\")") if CHECK else ""}
+    {("# (if (agrees(" + ("(switch now { case (?v) [v]; case null [] })" if MIN else "M.chunkTreeVals(now, [])" if DEMAND else "force output_") + ", plainSort(remaining(0, remAll, done, 0, [])))) \"\" else \" WRONG\")") if CHECK else ""}
   }};
   let shape = M.treeShape(force tree_);
   let stableNote = {'"stable " # (if (out0.size() == plainSorted.size() and sameAt(out0, plainSorted, 0)) "yes " else "NO ") #' if os.environ.get("STABLE") else '""  #'} "";
