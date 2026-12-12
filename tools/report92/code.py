@@ -169,8 +169,10 @@ L.append(generated(MEMD, kp0, kp1 + 1, [
     (kp0 + 2, kp1 - 1, "timed", "The removal and the demand forced again, timed."),
     (kp1, kp1 + 1, "new92", "Recorded after each edit: the time, the graph’s nodes, and the process’s resident memory (<code>prim \"rssKb\"</code>, below)."),
 ], "A DCG approach over a series of kept edits (section 3.5)", "data/bench-mem-k8-frac0.25.fumola", "with <code>COMPOUND=1 FRAC=frac:0.25</code>, K = 8"))
-ag0 = at(MEMP, r"func again\("); ag1 = ag0 + 6; ap0 = at(MEMP, r"let \(cur, last, note\) = again")
-L.append(generated(MEMP, ag0, ap0 + 1, [
+ag0 = at(MEMP, r"func again\("); ag1 = at(MEMP, r"let cur = cur0"); ap0 = at(MEMP, r"let \(cur, (curv, )?last, note\) = again")
+rm0 = at(MEMP, r"func indexOf\(")
+L.append(generated(MEMP, rm0, ap0 + 1, [
+    (rm0, ag0 - 1, "new92", "<b>A removal by position</b> on the arrays (im_rc Vectors): the element’s index found by a scan that builds nothing, then two splits and a concat, each sharing the rest of the array with the version before."),
     (ag0, ag1, "new92", "<b>The array plain sort’s arm</b>: after each kept removal, the whole input sorted again from scratch, its latest result kept as a live program would show it; the time and the resident memory after each."),
     (ap0, ap0 + 1, "", "One edit, and its numbers onto the output."),
 ], "The array plain sort over a series of kept edits (section 3.5)", "data/bench-mem-plain.fumola", "with <code>COMPOUND=1 ARM=plain</code>"))
