@@ -18,7 +18,7 @@ print(json.dumps({"meta": {"n": N, "count": COUNT, "rounds": ROUNDS, "sha": os.e
                            "fields": "edits: [time us, graph nodes (plain: output size), resident memory KiB] per kept removal; rss0 after the first run"}}), flush=True)
 for rnd in range(ROUNDS):
     for name, k, env in ARMS:
-        e = dict(os.environ, COMPOUND="1", SHAPE="balanced", CMP="nat", STICKY=str(k + 3), **env)
+        e = dict(os.environ, COMPOUND="1", SHAPE="balanced", CMP="nat", STICKY=str(k + int(os.environ.get("STICKY_ABOVE", "3"))), **env)
         prog = subprocess.run([sys.executable, os.path.join(HERE, "cmp-sweep.py"), "inductive", str(N), str(k), which], env=e, capture_output=True, text=True, check=True).stdout
         cmd = ["/usr/bin/time", "-f", "RSS_KB %M", BIN, "--log-warn", "eval", prog, "-i", *MODS]
         t = time.time()

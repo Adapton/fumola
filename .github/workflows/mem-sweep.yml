@@ -37,6 +37,8 @@ jobs:
           RUST_MIN_STACK: "1073741824"
           # (Matthew, 2026-12-12: "Let's redo everything in report 92 once we have a performance mode for Fumola, with no history")
           FUMOLA_PERF: "1"
+          # (^report(92), appendix B) the sticky level at K + 8, so a level demand reaches more than three sizes
+          STICKY_ABOVE: "8"
         run: |
           ulimit -s unlimited
           ROUNDS=1 COUNT=3 python3 tools/mem-sweep.py target/release/fumola-mixed 300 | tee smoke.jsonl
@@ -46,6 +48,8 @@ jobs:
           RUST_MIN_STACK: "1073741824"
           # (Matthew, 2026-12-12: "Let's redo everything in report 92 once we have a performance mode for Fumola, with no history")
           FUMOLA_PERF: "1"
+          # (^report(92), appendix B) the sticky level at K + 8, so a level demand reaches more than three sizes
+          STICKY_ABOVE: "8"
         run: |
           set -o pipefail
           ulimit -s unlimited
