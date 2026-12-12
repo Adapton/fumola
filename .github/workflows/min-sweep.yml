@@ -38,6 +38,8 @@ jobs:
           RUST_MIN_STACK: "1073741824"
           # (Matthew, 2026-12-12: "Let's redo everything in report 92 once we have a performance mode for Fumola, with no history")
           FUMOLA_PERF: "1"
+          # (^report(92), appendix B) the sticky level at K + 8, so a level demand reaches more than three sizes
+          STICKY_ABOVE: "8"
         run: |
           ulimit -s unlimited
           MIN=1 SHAPE=balanced CMP=nat STICKY=7 python3 tools/cmp-sweep.py inductive 300 4 at:3,77,298 > smoke.fumola
@@ -50,6 +52,8 @@ jobs:
           RUST_MIN_STACK: "1073741824"
           # (Matthew, 2026-12-12: "Let's redo everything in report 92 once we have a performance mode for Fumola, with no history")
           FUMOLA_PERF: "1"
+          # (^report(92), appendix B) the sticky level at K + 8, so a level demand reaches more than three sizes
+          STICKY_ABOVE: "8"
         run: |
           set -o pipefail
           ulimit -s unlimited
