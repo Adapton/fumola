@@ -27,6 +27,7 @@ OUT_TREE = f"M.chunkStreamTreeUpTo(force (force sorted_), {int(DEMAND)})" if DEM
 # chunks); M.chunkStreamTreeDemand builds the tree over it, all with no count, the rest counted in chunks. Replaces
 # DEMAND (an element count, which made the tree's build re-walk the demanded prefix after each edit)
 FRAC = os.environ.get("FRAC")
+LAZY_RUN = "let tz0 = 0; let tz1 = 0; let lazyOut = [];"
 if FRAC:
     DEMAND_SYM = {"all": "#all", "one": "#one"}.get(FRAC) or (
         "#count(" + FRAC.split(":")[1] + ")" if FRAC.startswith("count:") else
@@ -36,6 +37,8 @@ if FRAC:
     # from the demand: printed are that level (dlevel; none for one and all) and how many elements the tree holds
     DEMAND_CHUNKS = f"(switch (M.demandLevel({DEMAND_SYM}, chunks.size(), k)) {{ case (?l) l; case null 0 }})"
     OUT_TREE = f"M.chunkStreamTreeDemand(force (force sorted_), {DEMAND_SYM}, chunks.size(), k)"
+    LAZY_RUN = (f"let tz0 = clock(); let lazyChunks = M.chunkInput(array, k); let lazyOut = lazyTake(lazyRun(lazyChunks, 0, lazyChunks.size()), true, {'true' if FRAC == 'one' else 'false'}, "
+                f"(switch (M.demandLevel({DEMAND_SYM}, lazyChunks.size(), k)) {{ case (?l) ?((l + 1) * 262144 - 1); case null null }}), []); let tz1 = clock();")
     DEMAND = "1"  # (the checks below: a sorted prefix, equal to the plain sort's, at least one element)
 # (^ticket(1017), ^report(92); Matthew, 2026-12-12: "use reduceUp to find the min in the same levelTree that we are sorting")
 # MIN=1: the output is the least element, by M.reduceUp over the input's level tree of chunks (the tree the sort's
@@ -105,6 +108,7 @@ import R "fumola/collections/randomInput";
 import MS "fumola/examples/mergeSort/mergeSort";
 do {{
   let mk = MS.{MK}; let le = MS.{LE};
+  type LazyCell = {{ chunk : [({TY}, Symbol)]; next : () -> ?LazyCell }};
   func elems(a : [(Symbol, Nat)], i : Nat, acc : [{TY}]) : [{TY}] {{ if (i >= a.size()) acc else elems(a, i + 1, prim "arrayPushBack" (acc, mk(a[i].1))) }};
   func keyed(a : [(Symbol, Nat)], i : Nat, acc : [(Symbol, {TY})]) : [(Symbol, {TY})] {{ if (i >= a.size()) acc else keyed(a, i + 1, prim "arrayPushBack" (acc, (a[i].0, mk(a[i].1)))) }};
   func mergeInto(l : [{TY}], r : [{TY}], i : Nat, j : Nat, acc : [{TY}]) : [{TY}] {{
@@ -190,6 +194,56 @@ do {{
   let ts0 = clock();
   let pts = plainTreeSort(M.chunkInput(array, k));
   let ts1 = clock();
+  // (^ticket(1034), Astra's 2 x 2: demand-driven, from scratch) the lazy plain sort: the DCG sort's algorithm (the same
+  // chunks, the same balanced cut, each leaf sorted as the run is built, each merge's rest a closure run when the consumer
+  // reaches it, at most once), no thunks and no cells; it stops where the demanded tree stops: after the first chunk (#one),
+  // before the first chunk past the first whose name is above the demand's level, or at the end (#all)
+  func mergeIntoP(l : [({TY}, Symbol)], r : [({TY}, Symbol)], i : Nat, j : Nat, acc : [({TY}, Symbol)]) : [({TY}, Symbol)] {{
+    if (i >= l.size()) prim "arrayConcat" (acc, prim "arraySlice" (r, j, r.size()))
+    else if (j >= r.size()) prim "arrayConcat" (acc, prim "arraySlice" (l, i, l.size()))
+    else if (le(l[i].0, r[j].0)) mergeIntoP(l, r, i + 1, j, prim "arrayPushBack" (acc, l[i]))
+    else mergeIntoP(l, r, i, j + 1, prim "arrayPushBack" (acc, r[j]))
+  }};
+  func plainSortP(a : [({TY}, Symbol)]) : [({TY}, Symbol)] {{
+    if (a.size() <= 1) a else {{ let (l, r) = prim "arraySplitAt" (a, a.size() / 2); mergeIntoP(plainSortP(l), plainSortP(r), 0, 0, []) }}
+  }};
+  func swapPairs(c : [(Symbol, {TY})], i : Nat, acc : [({TY}, Symbol)]) : [({TY}, Symbol)] {{ if (i >= c.size()) acc else swapPairs(c, i + 1, prim "arrayPushBack" (acc, (c[i].1, c[i].0))) }};
+  let lazyNil = func() : ?LazyCell {{ null }};
+  func lazyAdvance(c : LazyCell, i : Nat) : (?LazyCell, Nat) {{ if (i + 1 < c.chunk.size()) (?c, i + 1) else (c.next(), 0) }};
+  func lazyMerge(xc : ?LazyCell, i : Nat, yc : ?LazyCell, j : Nat, acc : [({TY}, Symbol)]) : ?LazyCell {{
+    switch (xc, yc) {{
+      case (null, null) {{ if (acc.size() == 0) null else ?{{ chunk = acc; next = lazyNil }} }};
+      case _ {{
+        let takeX = switch (xc, yc) {{ case (?_, null) true; case (null, ?_) false; case (?x, ?y) le(x.chunk[i].0, y.chunk[j].0); case _ true }};
+        let e = if takeX (xc!).chunk[i] else (yc!).chunk[j];
+        if (acc.size() > 0 and prim "symbolLevel" (e.1) >= k * 262144) ?{{ chunk = acc; next = func() : ?LazyCell {{ lazyMerge(xc, i, yc, j, []) }} }}
+        else if takeX {{ let (x2, i2) = lazyAdvance(xc!, i); lazyMerge(x2, i2, yc, j, prim "arrayPushBack" (acc, e)) }}
+        else {{ let (y2, j2) = lazyAdvance(yc!, j); lazyMerge(xc, i, y2, j2, prim "arrayPushBack" (acc, e)) }}
+      }};
+    }}
+  }};
+  func lazyRun(cs : [(Symbol, [(Symbol, {TY})])], start : Nat, n : Nat) : ?LazyCell {{
+    if (n == 0) null
+    else if (n <= 1) {{ if (cs[start].1.size() == 0) null else ?{{ chunk = plainSortP(swapPairs(cs[start].1, 0, [])); next = lazyNil }} }}
+    else {{
+      let t = n / 3;
+      let lo = if (t < 1) 1 else t;
+      let hi = if (t < 1) n - 1 else n - t;
+      let best = cutAt(cs, start, 1, lo, hi, lo, 0, false);
+      lazyMerge(lazyRun(cs, start, best), 0, lazyRun(cs, start + best, n - best), 0, [])
+    }}
+  }};
+  func lazyTake(c : ?LazyCell, first : Bool, one : Bool, bound : ?Nat, acc : [{TY}]) : [{TY}] {{
+    switch c {{
+      case null acc;
+      case (?cell) {{
+        let stop = (not first) and (one or (switch bound {{ case (?b) prim "symbolLevel" (cell.chunk[0].1) > b; case null false }}));
+        if stop acc else lazyTake(cell.next(), false, one, bound, chunkValsP(cell.chunk, 0, acc))
+      }};
+    }}
+  }};
+  func chunkValsP(c : [({TY}, Symbol)], i : Nat, acc : [{TY}]) : [{TY}] {{ if (i >= c.size()) acc else chunkValsP(c, i + 1, prim "arrayPushBack" (acc, c[i].0)) }};
+  {LAZY_RUN}
   let tp0 = clock();
   let plainSorted = plainSort(rawVals);
   let tp1 = clock();
@@ -208,7 +262,8 @@ do {{
   let want0 = {"1" if MIN else f"(if ({int(DEMAND)} < size) {int(DEMAND)} else size)" if DEMAND else "size"};
   let ok0 = {"out0.size() == 1 and out0[0] == pm and pm == plainSorted[0] and ptm == pm" if MIN else ("out0.size() >= want0" if DEMAND else "out0.size() == size") + " and sortedUnder(out0, 0)"} and plainSorted.size() == size and sortedUnder(plainSorted, 0)
     and pts.size() == size and sortedUnder(pts, 0)
-    {"and sameAt(out0, plainSorted, 0)" if DEMAND and not MIN else ""};
+    {"and sameAt(out0, plainSorted, 0)" if DEMAND and not MIN else ""}
+    {"and lazyOut.size() == out0.size() and sameAt(lazyOut, out0, 0)" if FRAC and not MIN else ""};
   // (STABLE=1) the output equal to the plain merge sort's, element for element: both stable, so ties in input order
   let built = A.Native.size(A.Native.nodeValsNow());
   let cellsOut = {"0" if DEMAND or MIN else "M.chunkStreamCells(force (force sorted_), 0)"};
@@ -240,7 +295,7 @@ do {{
   let shape = M.treeShape(force tree_);
   let stableNote = {'"stable " # (if (out0.size() == plainSorted.size() and sameAt(out0, plainSorted, 0)) "yes " else "NO ") #' if os.environ.get("STABLE") else '""  #'} "";
   let out = stableNote # {'"dlevel " # debug_show(demandLevel) # " delems " # debug_show(out0.size()) # " " #' if FRAC else ""} "shape " # debug_show(shape.0) # " " # debug_show(shape.1) # " " # debug_show(shape.2) # " chunks " # debug_show(chunks.size()) # " cells " # debug_show(cellsOut) # " nodes " # debug_show(built)
-    # " plain " # debug_show(tp1 - tp0) # " pmin " # debug_show(tq1 - tq0) # " ptmin " # debug_show(tt1 - tt0) # " ptsort " # debug_show(ts1 - ts0) # " native 0 build " # debug_show(tb1 - tb0) # (if ok0 "" else " WRONG")
+    # " plain " # debug_show(tp1 - tp0) # " pmin " # debug_show(tq1 - tq0) # " ptmin " # debug_show(tt1 - tt0) # " ptsort " # debug_show(ts1 - ts0) # " plazy " # debug_show(tz1 - tz0) # " native 0 build " # debug_show(tb1 - tb0) # (if ok0 "" else " WRONG")
     # " rss0 " # debug_show(prim "rssKb" ()) # {"\" kept\"" if COMPOUND else "\" root \" # debug_show(rootAt) # \":\" # one(rootAt)"};
 {removals}  out
 }}''')
