@@ -1157,6 +1157,12 @@ impl CacheState for GraphicalState {
         counts: &mut Counts,
         pointer: Pointer,
     ) -> Res<ForceBeginResult> {
+        // (^ticket(1020)) the outermost force begins only once the change propagation before it is complete: the
+        // nodes that propagation left unreached are collected here (the end of a repair can leave frames on the stack,
+        // so the collection at its end found none; FUMOLA_GC_LOG showed candidates at every depth but 0)
+        if self.stack.is_empty() {
+            self.collect_unreached();
+        }
         self.meta_time.incr();
         let (node_id, node) = {
             let (i, n) = self.get_node(&pointer)?;
