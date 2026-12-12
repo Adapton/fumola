@@ -1,0 +1,45 @@
+name: Report 92, turn-key, quick
+
+# (^ticket(1028)) tools/report92/run.py --quick, so the turn-key report keeps working: 5,000 elements, one round. The page
+# is kept as an artifact.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "tools/report92/**"
+      - "tools/cmp-sweep.py"
+      - "tools/report87-data.py"
+      - "tools/mem-sweep.py"
+      - "fumola/collections/levelTree.fumola"
+      - "crates/**"
+  push:
+    branches: [ "pr/1017-*", "exp/1017-*" ]
+    paths:
+      - "tools/report92/**"
+
+jobs:
+  quick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install latest nightly
+        uses: actions-rs/toolchain@v1
+        with:
+          toolchain: nightly
+          override: true
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: jit-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: jit-${{ runner.os }}-
+      - name: python3 tools/report92/run.py --quick
+        run: python3 tools/report92/run.py --quick --out report92-out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: report92-quick
+          path: report92-out
