@@ -1031,6 +1031,72 @@ module {
     }
   };
 
+  /// (^ticket(1008), ^report(88): the merge function's cost as an axis) the chunked sort with a comparator written in
+  /// Fumola, `le(a, b)` when a may come before b: inside each chunk a merge sort in Fumola by `le` (Rust's arraySort
+  /// orders values by their built-in order only, and calls nothing back), and every merge above the chunks by `le`.
+  /// Ties keep the stable merge's order (arraySort breaks them by symbol). Inductive naming only, as the bench uses.
+  func sortByLe<X>(a : [(X, Symbol)], le : (X, X) -> Bool) : [(X, Symbol)] {
+    if (a.size() <= 1) a else {
+      let (l, r) = prim "arraySplitAt" (a, a.size() / 2);
+      mergeByLe(sortByLe(l, le), sortByLe(r, le), 0, 0, [], le)
+    }
+  };
+  func mergeByLe<X>(l : [(X, Symbol)], r : [(X, Symbol)], i : Nat, j : Nat, acc : [(X, Symbol)], le : (X, X) -> Bool) : [(X, Symbol)] {
+    if (i >= l.size()) prim "arrayConcat" (acc, prim "arraySlice" (r, j, r.size()))
+    else if (j >= r.size()) prim "arrayConcat" (acc, prim "arraySlice" (l, i, l.size()))
+    else if (le(l[i].0, r[j].0)) mergeByLe(l, r, i + 1, j, prim "arrayPushBack" (acc, l[i]), le)
+    else mergeByLe(l, r, i, j + 1, prim "arrayPushBack" (acc, r[j]), le)
+  };
+  func leafSortedBy<X>(name : Symbol, elems : [(Symbol, X)], nil : ChunkList_<X>, le : (X, X) -> Bool) : ChunkList<X> {
+    force(`chunkSort(name) := thunk {
+      Counters.add(`chunkElements, elems.size());
+      Counters.inc(`chunks);
+      ?{ chunk = sortByLe(chunkKeyed(elems, 0, []), le); name; next = nil }
+    })
+  };
+  func chunkMergeBy<X>(xc : ChunkList<X>, i : Nat, yc : ChunkList<X>, j : Nat, acc : [(X, Symbol)],
+                       k : Nat, nil : ChunkList_<X>, le : (X, X) -> Bool) : ChunkList<X> {
+    switch (xc, yc) {
+      case (null, null) {
+        if (acc.size() == 0) null else { Counters.add(`chunkMerged, acc.size()); ?{ chunk = acc; name = acc[0].1; next = nil } }
+      };
+      case _ {
+        let takeX = switch (xc, yc) {
+          case (?_, null) true;
+          case (null, ?_) false;
+          case (?x, ?y) le(x.chunk[i].0, y.chunk[j].0);
+          case _ true;
+        };
+        let e = if takeX (xc!).chunk[i] else (yc!).chunk[j];
+        if (acc.size() > 0 and chunkBoundary(e.1, k)) {
+          Counters.add(`chunkMerged, acc.size());
+          ?{ chunk = acc;
+             name = acc[0].1;
+             next = e.1 := thunk { chunkMergeBy(xc, i, yc, j, [], k, nil, le) } }
+        } else {
+          if takeX {
+            let (xc2, i2) = chunkAdvance(xc!, i);
+            chunkMergeBy(xc2, i2, yc, j, prim "arrayPushBack" (acc, e), k, nil, le)
+          } else {
+            let (yc2, j2) = chunkAdvance(yc!, j);
+            chunkMergeBy(xc, i, yc2, j2, prim "arrayPushBack" (acc, e), k, nil, le)
+          }
+        }
+      };
+    }
+  };
+  public func chunkTreeSortBy_<X>(t : ?SeqTree_<[(Symbol, X)]>, k : Nat, le : (X, X) -> Bool) : ChunkList_<X> {
+    let nil = `(nilChunks) := thunk { null };
+    if (t == null) { return nil };
+    let leaf = func(name : Symbol, elems : [(Symbol, X)]) : ChunkList<X> { leafSortedBy(name, elems, nil, le) };
+    `result := thunk {
+      reduce_(t!, null, leaf,
+        func(symbol : Symbol, xs : ChunkList<X>, ys : ChunkList<X>) : ChunkList<X> {
+          do within space (`cmerge(symbol)) { chunkMergeBy(xs, 0, ys, 0, [], k, nil, le) }
+        })
+    }
+  };
+
   /// mergeSort over chunk streams (^ticket(996), the second half): leaf chunks below level `k` sorted in one step, as in
   /// `chunkedMergeSort_`, and every merge above them a chunk at a time, inductive or cartesian as the strategy cell says.
   public func chunkStreamSort_<X>(t : ?SeqTree_<X>, k : Nat) : ChunkList_<X> {
@@ -1088,6 +1154,125 @@ module {
       };
     }
   };
+  /// (^ticket(1017), ^report(92): varying demand) The sorted chunk stream as a level tree, as `chunkStreamTree` builds it, but
+  /// only up to its first `d` elements: whole cells, so the last cell in may carry the tree past `d`. A cell's `next` is
+  /// forced only while fewer than `d` elements are in, so the merges below make only the chunks this prefix needs. Its
+  /// nodes are named thunks too (names of their own, apart from the whole tree's): a caller that holds this tree in a
+  /// named thunk and forces it again after an edit re-demands the first `d` elements and no more.
+  public func chunkStreamTreeUpTo<X>(c : ChunkList<X>, d : Nat) : ?SeqTree_<[(X, Symbol)]> {
+    do ? {
+      let cell = c!;
+      let rem = if (cell.chunk.size() >= d) 0 else d - cell.chunk.size();
+      let (tree, _, _) = chunkTreeUpToRec(if (rem == 0) null else force(cell.next), outLeaf(cell.name, cell.chunk), null, rem);
+      tree
+    }
+  };
+  func chunkTreeUpToRec<X>(c : ChunkList<X>, left : SeqTree_<[(X, Symbol)]>, parentLevel : ?Nat, remaining : Nat)
+    : (SeqTree_<[(X, Symbol)]>, ChunkList<X>, Nat) {
+    switch c {
+      case null (left, null, remaining);
+      case (?cell) {
+        let symbol = cell.name;
+        let level = Prim.symbolLevel symbol;
+        if (levelLte(level, parentLevel)) {
+          let rightLeft = outLeaf(symbol, cell.chunk);
+          let rem1 = if (cell.chunk.size() >= remaining) 0 else remaining - cell.chunk.size();
+          let (right, next, rem2) = force (symbol-`prec1 := thunk {
+            chunkTreeUpToRec(if (rem1 == 0) null else force(cell.next), rightLeft, ?level, rem1)
+          });
+          let left2 = symbol-`pbinary := #binary {symbol; level; left; right};
+          force (symbol-`prec2 := thunk { chunkTreeUpToRec(next, left2, parentLevel, rem2) })
+        } else {
+          (left, c, remaining)
+        }
+      };
+    }
+  };
+
+  /// (^report(92); Matthew, 2026-12-12: "let's avoid scanning the output stream linearly"; "use a chunk count ... or better
+  /// still ---- chunk count fraction") the level tree over the sorted stream's first m chunks, m counted in chunks, not
+  /// elements: a removal changes one chunk's size, which shifted the element count every later step carried (so each
+  /// later step missed its memo and ran again, a walk of the whole demanded prefix); the chunk count before a step
+  /// changes only where chunks are cut or joined, so each step's memo key holds, and only the steps near the change run
+  /// (^report(92); Matthew, 2026-12-12: "what if we use a symbolic encoding of the demand?"; then "Maybe we should just
+  /// have: #one #all #fraction #count") how much of the sorted output a program asks for, said as what it means, not as a
+  /// count of elements: the first chunk; all of it; a fraction of the chunks; a number of chunks. Each but #all becomes one
+  /// chunk count at the top, and the tree's build carries only the chunks it still needs
+  public type Demand = { #one; #all; #fraction : Float; #count : Nat };
+
+  /// (Matthew, 2026-12-12: "yes, do this level-based stopping approach") a demand as a level bound: the tree is built
+  /// over the sorted stream until the first chunk whose symbol's level is above the bound, so whether a step stops
+  /// depends only on that chunk's own symbol. No step carries a count: each step's memo key holds across edits unless
+  /// the symbols themselves change, and nothing outside the graph decides where the prefix ends.
+  ///
+  /// Chunk symbols have levels from `k` up, each level above half as likely as the one below, so about 2^(L - k + 1)
+  /// chunks come before the first one above level L: #count(m) and #fraction(f) (m = f of `total` chunks) take the L
+  /// that makes that about m, and the prefix varies around m with the symbols' hashes. #one is the first chunk (null
+  /// here and handled apart); #all has no bound.
+  public func demandLevel(d : Demand, total : Nat, k : Nat) : ?Nat {
+    func log2Up(m : Nat, j : Nat, p : Nat) : Nat { if (p >= m) j else log2Up(m, j + 1, p * 2) };
+    func boundFor(m : Nat) : Nat { let j = log2Up(if (m >= 1) m else 1, 0, 1); if (k + j >= 1) k + j - 1 else 0 };
+    switch d {
+      case (#all) null;
+      case (#one) null;
+      case (#count(m)) ?boundFor(m);
+      case (#fraction(f)) ?boundFor(prim "floatToNat" (f * prim "natToFloat" total));
+    }
+  };
+
+  /// The level tree over what a demand asks for, of a sorted chunk stream whose input had `total` chunks cut at level
+  /// `k`: #one the first chunk alone (its next cell not forced); #all the whole stream (chunkStreamTree); else the
+  /// stream up to the first chunk above the demand's level (chunkStreamTreeUpToLevel)
+  public func chunkStreamTreeDemand<X>(c : ChunkList<X>, d : Demand, total : Nat, k : Nat) : ?SeqTree_<[(X, Symbol)]> {
+    switch d {
+      case (#one) do ? { let cell = c!; outLeaf(cell.name, cell.chunk) };
+      case _ switch (demandLevel(d, total, k)) {
+        case null chunkStreamTree(c);
+        case (?l) chunkStreamTreeUpToLevel(c, l);
+      };
+    }
+  };
+
+  /// The level tree over a sorted chunk stream up to (not including) its first chunk after the first whose symbol's level
+  /// is above `l`: chunkStreamTree's own recursion, its top bounded by `l` instead of unbounded
+  public func chunkStreamTreeUpToLevel<X>(c : ChunkList<X>, l : Nat) : ?SeqTree_<[(X, Symbol)]> {
+    do ? {
+      let cell = c!;
+      let (tree, _) = chunkTreeRec(force(cell.next), outLeaf(cell.name, cell.chunk), ?l);
+      tree
+    }
+  };
+
+  public func chunkStreamTreeUpToChunks<X>(c : ChunkList<X>, m : Nat) : ?SeqTree_<[(X, Symbol)]> {
+    do ? {
+      let cell = c!;
+      let rem = if (m <= 1) 0 else m - 1;
+      let (tree, _, _) = chunkTreeChunksRec(if (rem == 0) null else force(cell.next), outLeaf(cell.name, cell.chunk), null, rem);
+      tree
+    }
+  };
+  func chunkTreeChunksRec<X>(c : ChunkList<X>, left : SeqTree_<[(X, Symbol)]>, parentLevel : ?Nat, remaining : Nat)
+    : (SeqTree_<[(X, Symbol)]>, ChunkList<X>, Nat) {
+    switch c {
+      case null (left, null, remaining);
+      case (?cell) {
+        let symbol = cell.name;
+        let level = Prim.symbolLevel symbol;
+        if (levelLte(level, parentLevel)) {
+          let rightLeft = outLeaf(symbol, cell.chunk);
+          let rem1 = if (remaining <= 1) 0 else remaining - 1;
+          let (right, next, rem2) = force (symbol-`crec1 := thunk {
+            chunkTreeChunksRec(if (rem1 == 0) null else force(cell.next), rightLeft, ?level, rem1)
+          });
+          let left2 = symbol-`cbinary := #binary {symbol; level; left; right};
+          force (symbol-`crec2 := thunk { chunkTreeChunksRec(next, left2, parentLevel, rem2) })
+        } else {
+          (left, c, remaining)
+        }
+      };
+    }
+  };
+
   /// The tree's elements, in order (for checking a run's output, after its clock stops).
   public func chunkTreeVals<X>(t : ?SeqTree_<[(X, Symbol)]>, acc : [X]) : [X] {
     switch t {
@@ -1221,6 +1406,14 @@ module {
     switch t { case null 0; case (?r) reduce_(r, 0, sizeOne, sizeAdd) }
   };
   func sizeOne<X>(_s : Symbol, _x : X) : Nat { 1 };
+  /// A tree's shape: its leaves, its depth, and the leaves left of its root (^ticket(1008): how lopsided the chunk trees are)
+  public func treeShape<X>(t : ?SeqTree_<X>) : (Nat, Nat, Nat) {
+    switch t { case null (0, 0, 0); case (?r) reduce_(r, (0, 0, 0), shapeOne, shapeAdd) }
+  };
+  func shapeOne<X>(_s : Symbol, _x : X) : (Nat, Nat, Nat) { (1, 1, 0) };
+  func shapeAdd(_s : Symbol, a : (Nat, Nat, Nat), b : (Nat, Nat, Nat)) : (Nat, Nat, Nat) {
+    (a.0 + b.0, 1 + (if (a.1 > b.1) a.1 else b.1), a.0)
+  };
   func sizeAdd(_s : Symbol, a : Nat, b : Nat) : Nat { a + b };
 
   /// mergeSort by a balanced split (^report(85), ^ticket(990); Matthew, 2026-12-07: "introduce an intermediary inductive step for
@@ -1279,6 +1472,36 @@ module {
           case (#cartesian) LazyList.mergeCartesian(left, right);
           case _ { do within space (cutSym) { LazyList.mergeInductive(left, right) } };
         }
+      };
+    }
+  };
+
+  /// The chunked sort by a comparator, divided by the balanced cut instead of the level tree's shape (^ticket(1008); Matthew,
+  /// 2026-12-10: "I assumed we were doing that as a best practice"). `chunkTreeSortBy_` merges along `fromList`'s tree over the
+  /// chunks, balanced only in expectation; this divides the list of chunks as `balancedMergeSort_` divides elements: each run
+  /// cut at the highest gap in its middle third, each side's sort named by the cut's symbol and the side, the merge within the
+  /// cut's space. A run of one cell is a leaf chunk sorted in one step (`leafSortedBy`; a placeholder's empty chunk sorts to
+  /// nothing). The count of cells is taken in the result's thunk, so an edit that joins two chunks is seen.
+  public func balancedChunkSortBy_<X>(head : List.List_<[(Symbol, X)]>, k : Nat, le : (X, X) -> Bool) : ChunkList_<X> {
+    let nil = `(nilChunks) := thunk { null };
+    `balancedChunkResult := thunk {
+      let xs = @(head);
+      balancedChunkRun(xs, chunkCount(xs, 0), k, le, nil)
+    }
+  };
+  func chunkCount<X>(xs : List.List<X>, n : Nat) : Nat {
+    switch xs { case null n; case (?c) chunkCount(@(c.next), n + 1) }
+  };
+  func balancedChunkRun<X>(xs : List.List<[(Symbol, X)]>, n : Nat, k : Nat, le : (X, X) -> Bool, nil : ChunkList_<X>) : ChunkList<X> {
+    switch xs {
+      case null null;
+      case (?c) {
+        // (a placeholder's chunk is empty: no stream at all, as the level tree's #empty leaf gives none; a merge reads a chunk's first)
+        if (n <= 1) { return if (c.element.size() == 0) null else leafSortedBy(c.symbol, c.element, nil, le) };
+        let (best, bestCell, cutSym) = balancedCut(c.next, c.symbol, n);
+        let left = force (cutSym(`CL) := thunk { balancedChunkRun(xs, best, k, le, nil) });
+        let right = force (cutSym(`CR) := thunk { balancedChunkRun(bestCell, n - best, k, le, nil) });
+        do within space (`cmerge(cutSym)) { chunkMergeBy(left, 0, right, 0, [], k, nil, le) }
       };
     }
   };
