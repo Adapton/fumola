@@ -139,15 +139,30 @@ do {{
   let tt0 = clock();
   let ptm = treeMin(array);
   let tt1 = clock();
-  // (Matthew, 2026-12-12: "we are never measuring any sort over the input level tree --- a plain one that is eager") the
-  // sort's plain counterpart over the input's own tree: the same chunks, the pure level tree over them (fromList's rule),
-  // reduced eagerly bottom-up, a leaf's chunk sorted by the plain merge sort and a node's two sorted sides merged; no thunks
+  // (Matthew, 2026-12-12: "we are never measuring any sort over the input level tree --- a plain one that is eager"; "let's
+  // have the plain version also balance, if we are balancing in the DCG version"; "the same algorithm, but no thunks and
+  // no get on cells") the DCG sort's algorithm (levelTree's balancedChunkRun) over an array of the same chunks: a run of
+  // chunks cut where balancedCut cuts it (the highest symbol level among positions n/3 to n - n/3, ties to the later), a
+  // leaf chunk sorted by le (sortByLe's merge sort), the two sides merged by le (ties the left); no thunks, no cells
   func chunkVals(c : [(Symbol, {TY})], i : Nat, acc : [{TY}]) : [{TY}] {{ if (i >= c.size()) acc else chunkVals(c, i + 1, prim "arrayPushBack" (acc, c[i].1)) }};
-  func plainTreeSort(t : P.LevelTree<[(Symbol, {TY})]>) : [{TY}] {{
-    switch t {{ case (#empty) []; case (#element(e)) plainSort(chunkVals(e.element, 0, [])); case (#binary(b)) mergeInto(plainTreeSort(b.left), plainTreeSort(b.right), 0, 0, []) }}
+  func cutAt(cs : [(Symbol, [(Symbol, {TY})])], start : Nat, i : Nat, lo : Nat, hi : Nat, best : Nat, bestLevel : Nat, found : Bool) : Nat {{
+    if (i > hi) (if found best else lo) else {{
+      let l = prim "symbolLevel" (cs[start + i].0);
+      if (i >= lo and (not found or l >= bestLevel)) cutAt(cs, start, i + 1, lo, hi, i, l, true) else cutAt(cs, start, i + 1, lo, hi, best, bestLevel, found)
+    }}
   }};
+  func plainBalancedRun(cs : [(Symbol, [(Symbol, {TY})])], start : Nat, n : Nat) : [{TY}] {{
+    if (n == 0) [] else if (n <= 1) plainSort(chunkVals(cs[start].1, 0, [])) else {{
+      let t = n / 3;
+      let lo = if (t < 1) 1 else t;
+      let hi = if (t < 1) n - 1 else n - t;
+      let best = cutAt(cs, start, 1, lo, hi, lo, 0, false);
+      mergeInto(plainBalancedRun(cs, start, best), plainBalancedRun(cs, start + best, n - best), 0, 0, [])
+    }}
+  }};
+  func plainTreeSort(cs : [(Symbol, [(Symbol, {TY})])]) : [{TY}] {{ plainBalancedRun(cs, 0, cs.size()) }};
   let ts0 = clock();
-  let pts = plainTreeSort(pureTree(M.chunkInput(array, k)));
+  let pts = plainTreeSort(M.chunkInput(array, k));
   let ts1 = clock();
   let tp0 = clock();
   let plainSorted = plainSort(rawVals);
