@@ -64,6 +64,11 @@
 //!    `all-clean-out` check on the popped node then reads a stale allocation as the *double
 //!    use* of one name for two things. This code makes that check directly instead --
 //!    `check_double_use`, at the put -- rather than by marking; see item 8.
+//!    (^ticket(1048), 2026-12-12) Changed: an allocation edge is now marked when the name it allocated is given other
+//!    contents, and repair checks it by `consistent-action` (what it allocated is what the name holds now), as Nominal
+//!    Adapton's `dirty-paths-in` and Section 5.2's reset do. Without it a thunk that allocated a name and returned a
+//!    handle to it was never re-checked when another thunk allocated that name otherwise, and report 92's sort lost
+//!    elements after kept, queried removals.
 //! 4. **A matched put.** Nominal Adapton's `Eval-refClean` / `Eval-thunkClean` add an
 //!    allocation edge and change nothing else when the contents are unchanged. This code does
 //!    the same while `Settings::put_matches_equal_values` holds (the default), and counts it in
@@ -1083,7 +1088,12 @@ impl GraphicalState {
                     continue; // DT-alreadyDirty
                 }
                 let misaligned = match &edge.action {
-                    Action::Put(_) => false, // DT-stillClean: an allocation is not an observation
+                    // (^ticket(1048)) Nominal Adapton's dirty-paths-in marks allocation edges too (OOPSLA 2015, Figure 6;
+                    // section 5.2: a re-allocation "dirties any incoming edges"): an allocation that recorded other
+                    // contents than the name now holds is misaligned, its source having returned a handle to a name
+                    // another thunk has since allocated otherwise. Repair checks it by consistent-action. Without this,
+                    // report 92's sort lost elements after kept, queried removals (n 300, K 3; n 3000, K 4, #all).
+                    Action::Put(allocated) => !forces_only && allocated != new_value,
                     Action::Get(seen) => !forces_only && seen != new_value, // misaligned(Space, v)
                     Action::Force(..) | Action::ForceBegin(_) => true, // both patterns match a force
                 };
@@ -1453,12 +1463,23 @@ impl CacheState for GraphicalState {
                 None => return Err(Error::Internal(line!())),
             };
             if edge.status == Align::Aligned {
-                rf.index += 1; // CT-alreadyClean; also every Put edge, which signaling never marks
+                rf.index += 1; // CT-alreadyClean; also every Put edge whose allocation still holds
                 continue;
             }
             match edge.action.clone() {
-                Action::Put(_) => {
-                    rf.index += 1;
+                // Nominal Adapton's consistent-action for an allocation: what it allocated is what the name holds now
+                Action::Put(allocated) => {
+                    let current = {
+                        let (_, target) = self.get_node(&edge.target.0)?;
+                        target.get_value()?
+                    };
+                    if current == allocated {
+                        self.set_status(&edge_id, Align::Aligned);
+                        counts.edges_aligned += 1;
+                        rf.index += 1;
+                    } else {
+                        rf.misaligned = true;
+                    }
                 }
                 Action::Get(seen) => {
                     // The recipe's `CT-dirtyIntoClean` asks `clean(qq)` of the target first and
