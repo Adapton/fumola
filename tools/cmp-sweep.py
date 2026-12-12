@@ -139,6 +139,16 @@ do {{
   let tt0 = clock();
   let ptm = treeMin(array);
   let tt1 = clock();
+  // (Matthew, 2026-12-12: "we are never measuring any sort over the input level tree --- a plain one that is eager") the
+  // sort's plain counterpart over the input's own tree: the same chunks, the pure level tree over them (fromList's rule),
+  // reduced eagerly bottom-up, a leaf's chunk sorted by the plain merge sort and a node's two sorted sides merged; no thunks
+  func chunkVals(c : [(Symbol, {TY})], i : Nat, acc : [{TY}]) : [{TY}] {{ if (i >= c.size()) acc else chunkVals(c, i + 1, prim "arrayPushBack" (acc, c[i].1)) }};
+  func plainTreeSort(t : P.LevelTree<[(Symbol, {TY})]>) : [{TY}] {{
+    switch t {{ case (#empty) []; case (#element(e)) plainSort(chunkVals(e.element, 0, [])); case (#binary(b)) mergeInto(plainTreeSort(b.left), plainTreeSort(b.right), 0, 0, []) }}
+  }};
+  let ts0 = clock();
+  let pts = plainTreeSort(pureTree(M.chunkInput(array, k)));
+  let ts1 = clock();
   let tp0 = clock();
   let plainSorted = plainSort(rawVals);
   let tp1 = clock();
@@ -155,6 +165,7 @@ do {{
   let out0 = {"(switch tree0 { case (?v) [v]; case null [] })" if MIN else "M.chunkTreeVals(tree0, [])" if DEMAND else "force output_"};
   let want0 = {"1" if MIN else f"(if ({int(DEMAND)} < size) {int(DEMAND)} else size)" if DEMAND else "size"};
   let ok0 = {"out0.size() == 1 and out0[0] == pm and pm == plainSorted[0] and ptm == pm" if MIN else ("out0.size() >= want0" if DEMAND else "out0.size() == size") + " and sortedUnder(out0, 0)"} and plainSorted.size() == size and sortedUnder(plainSorted, 0)
+    and pts.size() == size and sortedUnder(pts, 0)
     {"and sameAt(out0, plainSorted, 0)" if DEMAND and not MIN else ""};
   // (STABLE=1) the output equal to the plain merge sort's, element for element: both stable, so ties in input order
   let built = A.Native.size(A.Native.nodeValsNow());
@@ -187,7 +198,7 @@ do {{
   let shape = M.treeShape(force tree_);
   let stableNote = {'"stable " # (if (out0.size() == plainSorted.size() and sameAt(out0, plainSorted, 0)) "yes " else "NO ") #' if os.environ.get("STABLE") else '""  #'} "";
   let out = stableNote # "shape " # debug_show(shape.0) # " " # debug_show(shape.1) # " " # debug_show(shape.2) # " chunks " # debug_show(chunks.size()) # " cells " # debug_show(cellsOut) # " nodes " # debug_show(built)
-    # " plain " # debug_show(tp1 - tp0) # " pmin " # debug_show(tq1 - tq0) # " ptmin " # debug_show(tt1 - tt0) # " native 0 build " # debug_show(tb1 - tb0) # (if ok0 "" else " WRONG")
+    # " plain " # debug_show(tp1 - tp0) # " pmin " # debug_show(tq1 - tq0) # " ptmin " # debug_show(tt1 - tt0) # " ptsort " # debug_show(ts1 - ts0) # " native 0 build " # debug_show(tb1 - tb0) # (if ok0 "" else " WRONG")
     # " rss0 " # debug_show(prim "rssKb" ()) # {"\" kept\"" if COMPOUND else "\" root \" # debug_show(rootAt) # \":\" # one(rootAt)"};
 {removals}  out
 }}''')
