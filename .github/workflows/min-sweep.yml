@@ -36,8 +36,8 @@ jobs:
       - name: Smoke (300 elements, both modes)
         env:
           RUST_MIN_STACK: "1073741824"
-          # (Matthew, 2026-12-12: "we should be running with no history --- that's a huge overhead")
-          FUMOLA_ADAPTON_HISTORY: "0"
+          # (Matthew, 2026-12-12: "Let's redo everything in report 92 once we have a performance mode for Fumola, with no history")
+          FUMOLA_PERF: "1"
         run: |
           ulimit -s unlimited
           MIN=1 SHAPE=balanced CMP=nat STICKY=7 python3 tools/cmp-sweep.py inductive 300 4 at:3,77,298 > smoke.fumola
@@ -48,8 +48,8 @@ jobs:
       - name: The sweep
         env:
           RUST_MIN_STACK: "1073741824"
-          # (Matthew, 2026-12-12: "we should be running with no history --- that's a huge overhead")
-          FUMOLA_ADAPTON_HISTORY: "0"
+          # (Matthew, 2026-12-12: "Let's redo everything in report 92 once we have a performance mode for Fumola, with no history")
+          FUMOLA_PERF: "1"
         run: |
           set -o pipefail
           ulimit -s unlimited

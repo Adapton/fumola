@@ -35,8 +35,8 @@ jobs:
       - name: Smoke (300 elements, every arm, 3 kept removals)
         env:
           RUST_MIN_STACK: "1073741824"
-          # (Matthew, 2026-12-12: "we should be running with no history --- that's a huge overhead")
-          FUMOLA_ADAPTON_HISTORY: "0"
+          # (Matthew, 2026-12-12: "Let's redo everything in report 92 once we have a performance mode for Fumola, with no history")
+          FUMOLA_PERF: "1"
         run: |
           ulimit -s unlimited
           ROUNDS=1 COUNT=3 python3 tools/mem-sweep.py target/release/fumola-mixed 300 | tee smoke.jsonl
@@ -44,8 +44,8 @@ jobs:
       - name: The sweep
         env:
           RUST_MIN_STACK: "1073741824"
-          # (Matthew, 2026-12-12: "we should be running with no history --- that's a huge overhead")
-          FUMOLA_ADAPTON_HISTORY: "0"
+          # (Matthew, 2026-12-12: "Let's redo everything in report 92 once we have a performance mode for Fumola, with no history")
+          FUMOLA_PERF: "1"
         run: |
           set -o pipefail
           ulimit -s unlimited
