@@ -678,6 +678,29 @@ impl GraphicalState {
         by_meta.insert(self.meta_time.clone(), node);
         // (^ticket(1019); Matthew, 2026-12-12: "in performance mode, metaTimes shadow earlier ones for the same space-time
         // coordinate") in the performance mode only the newest version is kept; else every version, unioned
+        // (^ticket(1020), the perf check's component table 12-12: the graph's edges grew by 46 a kept removal while its
+        // nodes held at 116) a version the new one shadows takes its trace with it: its edges leave `edges` and the
+        // readers index, and their targets become candidates for collection. Else a thunk put again under its name with
+        // a new body left its old trace live, every edge holding the value it saw and keeping its target read
+        if crate::vm_prim::perf_mode() {
+            let old: Vec<Node> = self
+                .space_time
+                .get(pointer)
+                .and_then(|by_time| by_time.get(time))
+                .map(|by_meta| by_meta.values().cloned().collect())
+                .unwrap_or_default();
+            for node in old {
+                if let Node::Thunk(t) = node {
+                    for edge_id in t.trace.iter() {
+                        if let Some(e) = self.edges.get(edge_id) {
+                            let target = e.target.clone();
+                            self.unreached.push_back(target);
+                        }
+                        self.remove_edge(edge_id);
+                    }
+                }
+            }
+        }
         let by_time = match self.space_time.get(pointer) {
             Some(by_time) if crate::vm_prim::perf_mode() => by_time.update(time.clone(), by_meta),
             Some(by_time) => by_time.update_with(time.clone(), by_meta, |old, new| old.union(new)),
