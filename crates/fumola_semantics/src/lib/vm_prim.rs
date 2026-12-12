@@ -95,7 +95,8 @@ pub fn call_prim_function<A: Active>(
         // whether to measure bytes (each component written as JSON to a counter), else 0
         CoreSizes => {
             let bytes = matches!(&*args, Value::Bool(true));
-            let jl = crate::adapton::graphical::erased_size::json_len;
+            use crate::adapton::graphical::erased_size::json_len as jl;
+            use fumola_syntax::shared::Share as _;
             let mut rows: Vec<(String, usize, usize)> = vec![];
             let (cells, iters) = active.store().sizes();
             let store_b = if bytes { jl(&*active.store()) } else { 0 };
@@ -110,7 +111,7 @@ pub fn call_prim_function<A: Active>(
             let dp_n = active.debug_print_out().len();
             let dp_b = if bytes { jl(&*active.debug_print_out()) } else { 0 };
             rows.push(("core.debugPrintOut".into(), dp_n, dp_b));
-            let mf_n = active.module_files().len();
+            let mf_n = active.module_files().map.len();
             rows.push(("core.moduleFiles".into(), mf_n, 0));
             rows.extend(active.adapton().component_sizes(bytes));
             let out: crate::arr::Arr = rows
