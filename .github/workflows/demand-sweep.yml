@@ -1,7 +1,7 @@
 name: Report 92's demand sweep
 
 # ^report(92), ^ticket(1017): the chunked sort (balanced cut, nat comparator, compiled) at 50k elements, with the output
-# demanded as a level tree over the sorted stream's first d elements (cmp-sweep.py DEMAND=d, M.chunkStreamTreeUpTo), the
+# demanded as a level tree over a fraction of the sorted stream's chunks, counted in chunks (cmp-sweep.py FRAC, M.chunkStreamTreeUpToChunks; 12-12), the
 # first run and each repair ending at that tree's thunk forced again. One job per K, every demand size in it; plain Fumola
 # merge sort from scratch on the same input in every run. No Rust sorts (Matthew, 12-12: about compiling, not the DCG).
 on:
@@ -11,8 +11,8 @@ on:
         description: 'chunk levels, a JSON list'
         default: '[8, 12]'
       demands:
-        description: 'demand sizes, space separated'
-        default: '1 1000 5000 12500 25000 50000'
+        description: 'demands, each a fraction of the chunks (1c one chunk, a/b, all), space separated'
+        default: '1c 1/50 1/10 1/4 1/2 all'
 
 jobs:
   sweep:
@@ -47,7 +47,7 @@ jobs:
         run: |
           ulimit -s unlimited
           for d in 100 300; do
-            DEMAND=$d SHAPE=balanced CMP=nat STICKY=11 python3 tools/cmp-sweep.py inductive 300 4 at:3,77,298 > smoke.fumola
+            FRAC=$d SHAPE=balanced CMP=nat STICKY=11 python3 tools/cmp-sweep.py inductive 300 4 at:3,77,298 > smoke.fumola
             for j in 0 1; do
               FUMOLA_JIT=$j target/release/fumola-mixed --log-warn eval "$(cat smoke.fumola)" -i $(find fumola -name '*.fumola' | sort) | tail -2 | tee smoke-$d-$j.txt
               grep -q ' chunks [0-9]' smoke-$d-$j.txt && ! grep -q WRONG smoke-$d-$j.txt
@@ -62,8 +62,8 @@ jobs:
           set -o pipefail
           lscpu | grep -E 'Model name|^CPU\(s\)' || true
           ulimit -s unlimited
-          for d in ${{ inputs.demands || '1 1000 5000 12500 25000 50000' }}; do
-            DEMAND=$d SWEEP_GEN=cmp-sweep.py SHAPE=balanced CMP=nat ROUNDS=3 COUNT=30 timeout 3000 python3 tools/report87-data.py target/release/fumola-mixed 50000:${{ matrix.k }}@compiled 2>&1 | tee -a report92-k${{ matrix.k }}.jsonl
+          for d in ${{ inputs.demands || '1c 1/50 1/10 1/4 1/2 all' }}; do
+            FRAC=$d SWEEP_GEN=cmp-sweep.py SHAPE=balanced CMP=nat ROUNDS=3 COUNT=30 timeout 3000 python3 tools/report87-data.py target/release/fumola-mixed 50000:${{ matrix.k }}@compiled 2>&1 | tee -a report92-k${{ matrix.k }}.jsonl
           done
       - uses: actions/upload-artifact@v4
         if: always()

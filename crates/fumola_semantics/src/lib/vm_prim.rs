@@ -109,7 +109,11 @@ pub fn call_prim_function<A: Active>(
             let st_b = if bytes { jl(&*active.stack()) } else { 0 };
             rows.push(("core.stack".into(), st_n, st_b));
             let dp_n = active.debug_print_out().len();
-            let dp_b = if bytes { jl(&*active.debug_print_out()) } else { 0 };
+            let dp_b = if bytes {
+                jl(&*active.debug_print_out())
+            } else {
+                0
+            };
             rows.push(("core.debugPrintOut".into(), dp_n, dp_b));
             let mf_n = active.module_files().map.len();
             rows.push(("core.moduleFiles".into(), mf_n, 0));
@@ -298,7 +302,10 @@ pub fn call_prim_function<A: Active>(
                 crate::adapton::Strategy::Simple => "simple",
                 crate::adapton::Strategy::Graphical => "graphical",
             };
-            *active.cont() = cont_value(Value::Variant(fumola_syntax::ast::Id::new(tag.to_string()), None));
+            *active.cont() = cont_value(Value::Variant(
+                fumola_syntax::ast::Id::new(tag.to_string()),
+                None,
+            ));
             Ok(Step {})
         }
         AdaptonHere => {
@@ -624,8 +631,8 @@ mod collection {
 /// no booleans or tuples yet), so a chunk of (element, symbol) pairs sorts by its elements, its symbols breaking ties.
 mod array {
     use super::*;
-    use fumola_syntax::shared::Share;
     use crate::value::usize_from_biguint;
+    use fumola_syntax::shared::Share;
     use std::cmp::Ordering;
 
     fn args_n(args: Value_, n: usize) -> Option<Vec<Value_>> {
@@ -657,7 +664,10 @@ mod array {
     pub fn pop_back<A: Active>(active: &mut A, args: Value_) -> Result<Step, Interruption> {
         if let Value::Array(m, mut vs) = args.get() {
             let last = vs.pop_back().ok_or(Interruption::IndexOutOfBounds)?;
-            answer(active, Value::Tuple(crate::tup![Value::Array(m, vs).share(), last]))
+            answer(
+                active,
+                Value::Tuple(crate::tup![Value::Array(m, vs).share(), last]),
+            )
         } else {
             type_mismatch!(file!(), line!())
         }
@@ -672,7 +682,13 @@ mod array {
                 return Err(Interruption::IndexOutOfBounds);
             }
             let right = left.split_off(i);
-            answer(active, Value::Tuple(crate::tup![Value::Array(m.clone(), left).share(), Value::Array(m, right).share()]))
+            answer(
+                active,
+                Value::Tuple(crate::tup![
+                    Value::Array(m.clone(), left).share(),
+                    Value::Array(m, right).share()
+                ]),
+            )
         } else {
             type_mismatch!(file!(), line!())
         }
@@ -753,9 +769,13 @@ mod array {
     /// `Id` symbols, which Fumola keeps incomparable) are a type mismatch.
     pub fn sort<A: Active>(active: &mut A, args: Value_) -> Result<Step, Interruption> {
         if let Value::Array(m, vs) = args.get() {
-            let items: Vec<(Value, Value_)> = vs.iter().map(|v| (v.get(), v.fast_clone())).collect();
+            let items: Vec<(Value, Value_)> =
+                vs.iter().map(|v| (v.get(), v.fast_clone())).collect();
             match merge_sort(items) {
-                Some(sorted) => answer(active, Value::Array(m, sorted.into_iter().map(|(_, v)| v).collect())),
+                Some(sorted) => answer(
+                    active,
+                    Value::Array(m, sorted.into_iter().map(|(_, v)| v).collect()),
+                ),
                 None => type_mismatch!(file!(), line!()),
             }
         } else {
@@ -794,7 +814,11 @@ pub fn rss_kb() -> u64 {
     #[cfg(not(target_arch = "wasm32"))]
     {
         if let Ok(s) = std::fs::read_to_string("/proc/self/statm") {
-            if let Some(pages) = s.split_whitespace().nth(1).and_then(|x| x.parse::<u64>().ok()) {
+            if let Some(pages) = s
+                .split_whitespace()
+                .nth(1)
+                .and_then(|x| x.parse::<u64>().ok())
+            {
                 return pages * 4;
             }
         }

@@ -745,7 +745,9 @@ impl GraphicalState {
     /// edges with it, which may leave more nodes unreached, removed in turn.
     fn collect_unreached(&mut self) {
         // (diagnosis: FUMOLA_GC_LOG=1 prints each call's stack depth, candidates, and what it removed)
-        let log = std::env::var("FUMOLA_GC_LOG").map(|v| v == "1").unwrap_or(false);
+        let log = std::env::var("FUMOLA_GC_LOG")
+            .map(|v| v == "1")
+            .unwrap_or(false);
         if log && crate::vm_prim::perf_mode() {
             eprintln!(
                 "gc: call, stack {}, propagation began at {:?}, candidates {}",
@@ -816,8 +818,10 @@ impl GraphicalState {
         let b = |x: &dyn erased_size::Ser| if bytes { x.json_len_dyn() } else { 0 };
         let mut versions = 0usize;
         let mut node_slots = 0usize;
-        let (mut thunks, mut cells, mut trace_edges, mut results) = (0usize, 0usize, 0usize, 0usize);
-        let (mut thunk_bytes, mut cell_bytes, mut result_bytes, mut body_bytes) = (0usize, 0usize, 0usize, 0usize);
+        let (mut thunks, mut cells, mut trace_edges, mut results) =
+            (0usize, 0usize, 0usize, 0usize);
+        let (mut thunk_bytes, mut cell_bytes, mut result_bytes, mut body_bytes) =
+            (0usize, 0usize, 0usize, 0usize);
         for (_, by_time) in self.space_time.iter() {
             node_slots += by_time.len();
             for (_, by_meta) in by_time.iter() {
@@ -850,7 +854,11 @@ impl GraphicalState {
         }
         let delayed: usize = self.time_space.iter().map(|(_, m)| m.len()).sum();
         let readers: usize = self.edges_by_target.iter().map(|(_, ids)| ids.len()).sum();
-        let empty_readers = self.edges_by_target.iter().filter(|(_, ids)| ids.is_empty()).count();
+        let empty_readers = self
+            .edges_by_target
+            .iter()
+            .filter(|(_, ids)| ids.is_empty())
+            .count();
         let frame_trace: usize = self.stack.iter().map(|f| f.trace.len()).sum();
         vec![
             ("dcg.spaces".into(), self.space_time.len(), 0),
@@ -863,16 +871,32 @@ impl GraphicalState {
             ("dcg.cellNodes".into(), cells, cell_bytes),
             ("dcg.delayed".into(), delayed, b(&self.time_space)),
             ("dcg.edges".into(), self.edges.len(), b(&self.edges)),
-            ("dcg.readersKeys".into(), self.edges_by_target.len(), b(&self.edges_by_target)),
+            (
+                "dcg.readersKeys".into(),
+                self.edges_by_target.len(),
+                b(&self.edges_by_target),
+            ),
             ("dcg.readersEdges".into(), readers, 0),
             ("dcg.readersEmptyKeys".into(), empty_readers, 0),
             ("dcg.stackFrames".into(), self.stack.len(), b(&self.stack)),
             ("dcg.stackFrameTraces".into(), frame_trace, 0),
             ("dcg.trace".into(), self.trace.len(), b(&self.trace)),
             ("dcg.unreached".into(), self.unreached.len(), 0),
-            ("dcg.history.events".into(), self.history.events.len(), b(&self.history.events)),
-            ("dcg.history.nodes".into(), self.history.nodes.len(), b(&self.history.nodes)),
-            ("dcg.history.edges".into(), self.history.edges.len(), b(&self.history.edges)),
+            (
+                "dcg.history.events".into(),
+                self.history.events.len(),
+                b(&self.history.events),
+            ),
+            (
+                "dcg.history.nodes".into(),
+                self.history.nodes.len(),
+                b(&self.history.nodes),
+            ),
+            (
+                "dcg.history.edges".into(),
+                self.history.edges.len(),
+                b(&self.history.edges),
+            ),
         ]
     }
 

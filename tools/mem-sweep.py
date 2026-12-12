@@ -10,8 +10,9 @@ HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.join(HERE, "..
 BIN, N = sys.argv[1], int(sys.argv[2])
 MODS = sorted(os.path.join(dp, f)[len(ROOT) + 1:] for dp, _, fs in os.walk(os.path.join(ROOT, "fumola")) for f in fs if f.endswith(".fumola"))
 COUNT = int(os.environ.get("COUNT", "100")); ROUNDS = int(os.environ.get("ROUNDS", "2"))
-ARMS = [("plain", 8, {"ARM": "plain"}), ("sort d=1", 8, {"DEMAND": "1"}), ("sort d=12500", 8, {"DEMAND": "12500"}),
-        ("sort d=all", 8, {"DEMAND": str(N)}), ("sort d=all", 12, {"DEMAND": str(N)}), ("least", 8, {"MIN": "1"})]
+# (12-12, Matthew: "chunk count fraction") the demand a fraction of the chunks, counted in chunks (cmp-sweep.py FRAC)
+ARMS = [("plain", 8, {"ARM": "plain"}), ("sort one chunk", 8, {"FRAC": "1c"}), ("sort 1/4", 8, {"FRAC": "1/4"}),
+        ("sort all", 8, {"FRAC": "all"}), ("sort all", 12, {"FRAC": "all"}), ("least", 8, {"MIN": "1"})]
 which = "at:" + ",".join(map(str, sorted(random.Random(7).sample(range(1, N), COUNT))))
 print(json.dumps({"meta": {"n": N, "count": COUNT, "rounds": ROUNDS, "sha": os.environ.get("GITHUB_SHA", ""), "run": os.environ.get("GITHUB_RUN_ID", ""),
                            "fields": "edits: [time us, graph nodes (plain: output size), resident memory KiB] per kept removal; rss0 after the first run"}}), flush=True)
@@ -22,8 +23,8 @@ for rnd in range(ROUNDS):
         cmd = ["/usr/bin/time", "-f", "RSS_KB %M", BIN, "--log-warn", "eval", prog, "-i", *MODS]
         t = time.time()
         r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, env=dict(os.environ, FUMOLA_JIT="1"), timeout=3600)
-        line = (re.findall(r'"(?:shape \d+ \d+ \d+ )?chunks .*"', r.stdout) or [""])[-1]
-        head = {a: int(b) for a, b in re.findall(r"(chunks|nodes|plain|build|rss0) (\d+)", line)}
+        line = (re.findall(r'"(?:dchunks \d+ delems \d+ )?(?:shape \d+ \d+ \d+ )?chunks .*"', r.stdout) or [""])[-1]
+        head = {a: int(b) for a, b in re.findall(r"\b(dchunks|delems|chunks|nodes|plain|build|rss0) (\d+)", line)}
         edits = [[int(x) for x in m.split(", ")] for m in re.findall(r"\((\d+, \d+, \d+)\)", line)]
         peak = re.findall(r"RSS_KB (\d+)", r.stderr)
         print(json.dumps({"arm": name, "K": k, "round": rnd, "ok": len(edits) == COUNT and "WRONG" not in line, "exit": r.returncode, "wall_s": round(time.time() - t, 1),

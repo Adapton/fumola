@@ -22,6 +22,15 @@ sticky = f"  M.setStickyLevel({int(STICKY)});\n" if STICKY else ""
 # walk of the whole output anywhere (it would force every merge): the checks read the prefix tree, after the clocks.
 DEMAND = os.environ.get("DEMAND")
 OUT_TREE = f"M.chunkStreamTreeUpTo(force (force sorted_), {int(DEMAND)})" if DEMAND else "M.chunkStreamTree(force (force sorted_))"
+# (Matthew, 12-12: "use a chunk count ... or better still ---- chunk count fraction") FRAC=a/b: the demand is that fraction
+# of the input's chunks, counted in chunks (at least one), M.chunkStreamTreeUpToChunks; FRAC=1c one chunk; FRAC=all
+# every chunk. Replaces DEMAND (an element count, which made the tree's build re-walk the demanded prefix after each edit)
+FRAC = os.environ.get("FRAC")
+if FRAC:
+    num, den = (1, 0) if FRAC == "1c" else (1, 1) if FRAC == "all" else tuple(int(x) for x in FRAC.split("/"))
+    DEMAND_CHUNKS = "1" if den == 0 else "size" if FRAC == "all" else f"(if (chunks.size() * {num} / {den} >= 1) chunks.size() * {num} / {den} else 1)"
+    OUT_TREE = f"M.chunkStreamTreeUpToChunks(force (force sorted_), demandChunks)"
+    DEMAND = "1"  # (the checks below: a sorted prefix, equal to the plain sort's, at least one element)
 # (^ticket(1017), ^report(92); Matthew, 2026-12-12: "use reduceUp to find the min in the same levelTree that we are sorting")
 # MIN=1: the output is the least element, by M.reduceUp over the input's level tree of chunks (the tree the sort's
 # divisions come from): a leaf chunk's least by a scan, a node's the lesser of its sides (ties the left), each node a
@@ -173,6 +182,7 @@ do {{
   let tp1 = clock();
   let tb0 = clock();
   let chunks = M.chunkInput(array, k);
+  {"let demandChunks : Nat = " + DEMAND_CHUNKS + ";" if FRAC else ""}
   let head = do within space `inputList {{ `inputHead := List.fromIter(chunks.vals()) }};
   let tree_ = `LevelTreeFromList := thunk {{ do within space `inputTree {{ M.fromList(@(head)) }} }};
   let sorted_ = `Sorted := thunk {{ do within space `mergeSort {{ {SORT} }} }};
@@ -216,7 +226,7 @@ do {{
   }};
   let shape = M.treeShape(force tree_);
   let stableNote = {'"stable " # (if (out0.size() == plainSorted.size() and sameAt(out0, plainSorted, 0)) "yes " else "NO ") #' if os.environ.get("STABLE") else '""  #'} "";
-  let out = stableNote # "shape " # debug_show(shape.0) # " " # debug_show(shape.1) # " " # debug_show(shape.2) # " chunks " # debug_show(chunks.size()) # " cells " # debug_show(cellsOut) # " nodes " # debug_show(built)
+  let out = stableNote # {'"dchunks " # debug_show(demandChunks) # " delems " # debug_show(out0.size()) # " " #' if FRAC else ""} "shape " # debug_show(shape.0) # " " # debug_show(shape.1) # " " # debug_show(shape.2) # " chunks " # debug_show(chunks.size()) # " cells " # debug_show(cellsOut) # " nodes " # debug_show(built)
     # " plain " # debug_show(tp1 - tp0) # " pmin " # debug_show(tq1 - tq0) # " ptmin " # debug_show(tt1 - tt0) # " ptsort " # debug_show(ts1 - ts0) # " native 0 build " # debug_show(tb1 - tb0) # (if ok0 "" else " WRONG")
     # " rss0 " # debug_show(prim "rssKb" ()) # {"\" kept\"" if COMPOUND else "\" root \" # debug_show(rootAt) # \":\" # one(rootAt)"};
 {removals}  out

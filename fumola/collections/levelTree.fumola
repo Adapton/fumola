@@ -1189,6 +1189,41 @@ module {
     }
   };
 
+  /// (^report(92); Matthew, 2026-12-12: "let's avoid scanning the output stream linearly"; "use a chunk count ... or better
+  /// still ---- chunk count fraction") the level tree over the sorted stream's first m chunks, m counted in chunks, not
+  /// elements: a removal changes one chunk's size, which shifted the element count every later step carried (so each
+  /// later step missed its memo and ran again, a walk of the whole demanded prefix); the chunk count before a step
+  /// changes only where chunks are cut or joined, so each step's memo key holds, and only the steps near the change run
+  public func chunkStreamTreeUpToChunks<X>(c : ChunkList<X>, m : Nat) : ?SeqTree_<[(X, Symbol)]> {
+    do ? {
+      let cell = c!;
+      let rem = if (m <= 1) 0 else m - 1;
+      let (tree, _, _) = chunkTreeChunksRec(if (rem == 0) null else force(cell.next), outLeaf(cell.name, cell.chunk), null, rem);
+      tree
+    }
+  };
+  func chunkTreeChunksRec<X>(c : ChunkList<X>, left : SeqTree_<[(X, Symbol)]>, parentLevel : ?Nat, remaining : Nat)
+    : (SeqTree_<[(X, Symbol)]>, ChunkList<X>, Nat) {
+    switch c {
+      case null (left, null, remaining);
+      case (?cell) {
+        let symbol = cell.name;
+        let level = Prim.symbolLevel symbol;
+        if (levelLte(level, parentLevel)) {
+          let rightLeft = outLeaf(symbol, cell.chunk);
+          let rem1 = if (remaining <= 1) 0 else remaining - 1;
+          let (right, next, rem2) = force (symbol-`crec1 := thunk {
+            chunkTreeChunksRec(if (rem1 == 0) null else force(cell.next), rightLeft, ?level, rem1)
+          });
+          let left2 = symbol-`cbinary := #binary {symbol; level; left; right};
+          force (symbol-`crec2 := thunk { chunkTreeChunksRec(next, left2, parentLevel, rem2) })
+        } else {
+          (left, c, remaining)
+        }
+      };
+    }
+  };
+
   /// The tree's elements, in order (for checking a run's output, after its clock stops).
   public func chunkTreeVals<X>(t : ?SeqTree_<[(X, Symbol)]>, acc : [X]) : [X] {
     switch t {
