@@ -54,7 +54,7 @@ removals = "".join(f'  let out = out # " " # debug_show({p}) # ":" # {"kept" if 
 # whole input sorted again by the plain merge sort, its result kept as a live program would show it; the time and the
 # process's resident memory after each
 if os.environ.get("ARM") == "plain":
-    rem = "".join(f'  let (cur, last, note) = again(cur, {p});\n  let out = out # " " # debug_show({p}) # ":" # note;\n' for p in positions)
+    rem = "".join(f'  let (cur, curv, last, note) = again(cur, curv, {p});\n  let out = out # " " # debug_show({p}) # ":" # note;\n' for p in positions)
     print(f'''import M "fumola/collections/levelTree";
 import R "fumola/collections/randomInput";
 import MS "fumola/examples/mergeSort/mergeSort";
@@ -78,14 +78,21 @@ do {{
   let tp0 = clock();
   let first = plainSort(vals(cur0, 0, []));
   let tp1 = clock();
-  func again(cur : [(Symbol, {TY})], p : Nat) : ([(Symbol, {TY})], [{TY}], Text) {{
+  // (Matthew, 12-12: "how do we do the removals? Are we using the im_rc Vector structure?") a removal by position on
+  // the arrays (im_rc Vectors): the element's index found by a scan that builds nothing, then two splits and a concat,
+  // each sharing the rest of the array with the version before; the keyed input and its values side by side
+  func indexOf(a : [(Symbol, {TY})], s : Symbol, i : Nat) : Nat {{ if (i >= a.size() or a[i].0 == s) i else indexOf(a, s, i + 1) }};
+  func dropAtK(a : [(Symbol, {TY})], i : Nat) : [(Symbol, {TY})] {{ if (i >= a.size()) a else {{ let (l, r) = prim "arraySplitAt" (a, i); let (_, r2) = prim "arraySplitAt" (r, 1); prim "arrayConcat" (l, r2) }} }};
+  func dropAtV(a : [{TY}], i : Nat) : [{TY}] {{ if (i >= a.size()) a else {{ let (l, r) = prim "arraySplitAt" (a, i); let (_, r2) = prim "arraySplitAt" (r, 1); prim "arrayConcat" (l, r2) }} }};
+  func again(cur : [(Symbol, {TY})], curv : [{TY}], p : Nat) : ([(Symbol, {TY})], [{TY}], [{TY}], Text) {{
     let t0 = clock();
-    let c2 = without(cur, raw[p].0, 0, []);
-    let sorted = plainSort(vals(c2, 0, []));
+    let i = indexOf(cur, raw[p].0, 0);
+    let c2 = dropAtK(cur, i); let v2 = dropAtV(curv, i);
+    let sorted = plainSort(v2);
     let t1 = clock();
-    (c2, sorted, debug_show((t1 - t0, sorted.size(), prim "rssKb" ())))
+    (c2, v2, sorted, debug_show((t1 - t0, sorted.size(), prim "rssKb" ())))
   }};
-  let cur = cur0; let last = first;
+  let cur = cur0; let curv = vals(cur0, 0, []); let last = first;
   let out = "chunks 0 cells 0 nodes 0 plain " # debug_show(tp1 - tp0) # " native 0 build 0 rss0 " # debug_show(prim "rssKb" ()) # " kept";
 {rem}  out
 }}''')
