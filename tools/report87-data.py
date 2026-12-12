@@ -27,7 +27,7 @@ def run(prog, jit):
     r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, env=dict(os.environ, FUMOLA_JIT=jit), timeout=3600)
     wall = time.time() - t
     line = (re.findall(r'"(?:shape \d+ \d+ \d+ )?chunks .*"', r.stdout) or [""])[-1]
-    head = {k: int(v) for k, v in re.findall(r"(chunks|cells|nodes|plain|native|build) (\d+)", line)}
+    head = {k: int(v) for k, v in re.findall(r"(chunks|cells|nodes|plain|pmin|native|build) (\d+)", line)}
     sh = re.search(r"shape (\d+) (\d+) (\d+)", r.stdout)
     if sh: head.update(leaves=int(sh[1]), depth=int(sh[2]), root_left=int(sh[3]))
     reps = [[int(x) for x in t.split(", ")] for t in re.findall(r"\((\d+(?:, \d+){5})\)", line)]
@@ -57,7 +57,7 @@ for spec in sys.argv[2:]:
         for rnd in range(ROUNDS):
             for mode, jit in modes:
                 x = run(prog, jit)
-                print(json.dumps({"n": size, "K": k, "mode": mode, "round": rnd, **({"cmp": CMP} if CMP else {}), **({"shape": os.environ["SHAPE"]} if os.environ.get("SHAPE") else {}), **({"demand": int(os.environ["DEMAND"])} if os.environ.get("DEMAND") else {}), **x}), flush=True)
+                print(json.dumps({"n": size, "K": k, "mode": mode, "round": rnd, **({"cmp": CMP} if CMP else {}), **({"shape": os.environ["SHAPE"]} if os.environ.get("SHAPE") else {}), **({"demand": int(os.environ["DEMAND"])} if os.environ.get("DEMAND") else {}), **({"min": True} if os.environ.get("MIN") else {}), **x}), flush=True)
 
 # ---- Rust's sorts, at every size, in this job
 RW, RP = os.environ.get("RUST_WASM"), os.environ.get("RUST_PROBE")

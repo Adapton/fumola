@@ -13,8 +13,6 @@ on:
       demands:
         description: 'demand sizes, space separated'
         default: '1 1000 5000 12500 25000 50000'
-  push:
-    branches: [ "exp/1017-*" ]
 
 jobs:
   sweep:

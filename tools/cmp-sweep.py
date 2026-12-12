@@ -22,6 +22,13 @@ sticky = f"  M.setStickyLevel({int(STICKY)});\n" if STICKY else ""
 # walk of the whole output anywhere (it would force every merge): the checks read the prefix tree, after the clocks.
 DEMAND = os.environ.get("DEMAND")
 OUT_TREE = f"M.chunkStreamTreeUpTo(force (force sorted_), {int(DEMAND)})" if DEMAND else "M.chunkStreamTree(force (force sorted_))"
+# (^ticket(1017), ^report(92); Matthew, 2026-12-12: "use reduceUp to find the min in the same levelTree that we are sorting")
+# MIN=1: the output is the least element, by M.reduceUp over the input's level tree of chunks (the tree the sort's
+# divisions come from): a leaf chunk's least by a scan, a node's the lesser of its sides (ties the left), each node a
+# named thunk in a space of its own. The first run and each repair end at that thunk forced. Beside it, timed in every
+# run: the plain merge sort from scratch, as always, and a plain scan for the least from scratch ("pmin").
+MIN = bool(os.environ.get("MIN"))
+if MIN: OUT_TREE = "M.reduceUp(@((force tree_)!), null, chunkMin, minOf2)"
 removals = "".join(f'  let out = out # " " # debug_show({p}) # ":" # one({p});\n' for p in positions)
 print(f'''import A "fumola/system/adapton";
 import M "fumola/collections/levelTree";
@@ -55,6 +62,16 @@ do {{
   }};
   let rootAt = highest(1, 1, 0);
   let rawVals = elems(raw, 0, []);
+  func scanMin(c : [(Symbol, {TY})], i : Nat, best : ?{TY}) : ?{TY} {{
+    if (i >= c.size()) best
+    else switch best {{ case null scanMin(c, i + 1, ?(c[i].1)); case (?b) if (le(b, c[i].1)) scanMin(c, i + 1, best) else scanMin(c, i + 1, ?(c[i].1)) }}
+  }};
+  let chunkMin = func(s : Symbol, c : [(Symbol, {TY})]) : ?{TY} {{ scanMin(c, 0, null) }};
+  let minOf2 = func(s : Symbol, a : ?{TY}, b : ?{TY}) : ?{TY} {{ switch (a, b) {{ case (null, _) b; case (_, null) a; case (?x, ?y) if (le(x, y)) a else b }} }};
+  func plainMin(a : [{TY}], i : Nat, best : {TY}) : {TY} {{ if (i >= a.size()) best else if (le(best, a[i])) plainMin(a, i + 1, best) else plainMin(a, i + 1, a[i]) }};
+  let tq0 = clock();
+  let pm = plainMin(rawVals, 1, rawVals[0]);
+  let tq1 = clock();
   let tp0 = clock();
   let plainSorted = plainSort(rawVals);
   let tp1 = clock();
@@ -68,14 +85,14 @@ do {{
   let tree0 = force outTree_;
   let tb1 = clock();
   func sameAt(a : [{TY}], b : [{TY}], i : Nat) : Bool {{ if (i >= a.size()) true else if (a[i] == b[i]) sameAt(a, b, i + 1) else false }};
-  let out0 = {"M.chunkTreeVals(tree0, [])" if DEMAND else "force output_"};
-  let want0 = {f"(if ({int(DEMAND)} < size) {int(DEMAND)} else size)" if DEMAND else "size"};
-  let ok0 = {"out0.size() >= want0" if DEMAND else "out0.size() == size"} and sortedUnder(out0, 0) and plainSorted.size() == size and sortedUnder(plainSorted, 0)
-    {"and sameAt(out0, plainSorted, 0)" if DEMAND else ""};
+  let out0 = {"(switch tree0 { case (?v) [v]; case null [] })" if MIN else "M.chunkTreeVals(tree0, [])" if DEMAND else "force output_"};
+  let want0 = {"1" if MIN else f"(if ({int(DEMAND)} < size) {int(DEMAND)} else size)" if DEMAND else "size"};
+  let ok0 = {"out0.size() == 1 and out0[0] == pm and pm == plainSorted[0]" if MIN else ("out0.size() >= want0" if DEMAND else "out0.size() == size") + " and sortedUnder(out0, 0)"} and plainSorted.size() == size and sortedUnder(plainSorted, 0)
+    {"and sameAt(out0, plainSorted, 0)" if DEMAND and not MIN else ""};
   // (STABLE=1) the output equal to the plain merge sort's, element for element: both stable, so ties in input order
   let built = A.Native.size(A.Native.nodeValsNow());
-  let cellsOut = {"0" if DEMAND else "M.chunkStreamCells(force (force sorted_), 0)"};
-  func check(got : [{TY}]) : Text {{ if ({"got.size() >= (if (want0 < size - 1) want0 else size - 1)" if DEMAND else "got.size() + 1 == size"} and sortedUnder(got, 0)) "" else "WRONG" }};
+  let cellsOut = {"0" if DEMAND or MIN else "M.chunkStreamCells(force (force sorted_), 0)"};
+  func check(got : [{TY}]) : Text {{ if ({"got.size() == 1" if MIN else "got.size() >= (if (want0 < size - 1) want0 else size - 1)" if DEMAND else "got.size() + 1 == size"} and sortedUnder(got, 0)) "" else "WRONG" }};
   let one = func(p : Nat) : Text {{
     let s = M.stickySymbol(raw[p].0);
     A.scratch(thunk {{
@@ -84,8 +101,8 @@ do {{
       M.chunkRemove(head, s);
       let treeNow = force outTree_;
       let tr = clock();
-      let got = {"M.chunkTreeVals(treeNow, [])" if DEMAND else "force output_"};
-      let t1 = {"tr" if DEMAND else "clock()"};
+      let got = {"(switch treeNow { case (?v) [v]; case null [] })" if MIN else "M.chunkTreeVals(treeNow, [])" if DEMAND else "force output_"};
+      let t1 = {"tr" if DEMAND or MIN else "clock()"};
       debug_show((t1 - t0, count(`forceBeginCacheMiss) - m0, count(`reevaluations) - r0, peekN(`chunkElements) - e0, peekN(`chunkMerged) - g0, tr - t0))
         # check(got)
     }})
@@ -93,7 +110,7 @@ do {{
   let shape = M.treeShape(force tree_);
   let stableNote = {'"stable " # (if (out0.size() == plainSorted.size() and sameAt(out0, plainSorted, 0)) "yes " else "NO ") #' if os.environ.get("STABLE") else '""  #'} "";
   let out = stableNote # "shape " # debug_show(shape.0) # " " # debug_show(shape.1) # " " # debug_show(shape.2) # " chunks " # debug_show(chunks.size()) # " cells " # debug_show(cellsOut) # " nodes " # debug_show(built)
-    # " plain " # debug_show(tp1 - tp0) # " native 0 build " # debug_show(tb1 - tb0) # (if ok0 "" else " WRONG")
+    # " plain " # debug_show(tp1 - tp0) # " pmin " # debug_show(tq1 - tq0) # " native 0 build " # debug_show(tb1 - tb0) # (if ok0 "" else " WRONG")
     # " root " # debug_show(rootAt) # ":" # one(rootAt);
 {removals}  out
 }}''')
