@@ -1228,13 +1228,16 @@ module {
       case (#one) do ? { let cell = c!; outLeaf(cell.name, cell.chunk) };
       case _ switch (demandLevel(d, total, k)) {
         case null chunkStreamTree(c);
-        case (?l) chunkStreamTreeUpToLevel(c, l);
+        // (a symbol's level is fixed point, 262144 to a whole level, as chunkBoundary tests it: "above level l" is
+        // above (l + 1) * 262144 - 1. Run 49002579733 passed l unscaled, and every prefix stopped after its first chunk)
+        case (?l) chunkStreamTreeUpToLevel(c, (l + 1) * 262144 - 1);
       };
     }
   };
 
   /// The level tree over a sorted chunk stream up to (not including) its first chunk after the first whose symbol's level
-  /// is above `l`: chunkStreamTree's own recursion, its top bounded by `l` instead of unbounded
+  /// is above `l`, a raw level as Prim.symbolLevel gives it (262144 to a whole level): chunkStreamTree's own recursion, its
+  /// top bounded by `l` instead of unbounded
   public func chunkStreamTreeUpToLevel<X>(c : ChunkList<X>, l : Nat) : ?SeqTree_<[(X, Symbol)]> {
     do ? {
       let cell = c!;
