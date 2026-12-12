@@ -740,9 +740,19 @@ impl GraphicalState {
     /// any more -- no thunk reads, forces or allocates it -- is removed with every version of it, and its own outgoing
     /// edges with it, which may leave more nodes unreached, removed in turn.
     fn collect_unreached(&mut self) {
+        // (diagnosis: FUMOLA_GC_LOG=1 prints each call's stack depth, candidates, and what it removed)
+        let log = std::env::var("FUMOLA_GC_LOG").map(|v| v == "1").unwrap_or(false);
+        if log && crate::vm_prim::perf_mode() {
+            eprintln!(
+                "gc: call, stack {}, candidates {}",
+                self.stack.len(),
+                self.unreached.len()
+            );
+        }
         if !crate::vm_prim::perf_mode() || !self.stack.is_empty() || self.unreached.is_empty() {
             return;
         }
+        let (mut checked, mut removed, mut still_read) = (0usize, 0usize, 0usize);
         let mut work: Vec<NodeId> = self.unreached.iter().cloned().collect();
         self.unreached = Vector::new();
         while let Some(id) = work.pop() {
@@ -751,7 +761,9 @@ impl GraphicalState {
                 .edges_by_target
                 .get(&key)
                 .map_or(false, |ids| !ids.is_empty());
+            checked += 1;
             if read || id == self.current_node {
+                still_read += 1;
                 continue;
             }
             let by_time = match self.space_time.get(&id.0) {
@@ -779,6 +791,10 @@ impl GraphicalState {
                 self.space_time.update(id.0.clone(), rest)
             };
             self.edges_by_target.remove(&key);
+            removed += 1;
+        }
+        if log {
+            eprintln!("gc: checked {checked}, still read {still_read}, removed {removed}");
         }
     }
 

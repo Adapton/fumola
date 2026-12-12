@@ -55,4 +55,7 @@ jobs:
           run "kept, sort d=500" COMPOUND=1 DEMAND=500
           run "kept, minimum" COMPOUND=1 MIN=1
           run "whole output" 
+          # (^ticket(1020)) what the collection of unreached nodes does, edit by edit
+          COMPOUND=1 DEMAND=2000 STICKY=11 SHAPE=balanced CMP=nat python3 tools/cmp-sweep.py inductive 2000 8 at:3,77,500 > gc.fumola
+          FUMOLA_GC_LOG=1 FUMOLA_PERF=1 FUMOLA_JIT=1 target/release/fumola-mixed --log-warn eval "$(cat gc.fumola)" -i $(find fumola -name '*.fumola' | sort) 2>&1 | grep "^gc:" | sort | uniq -c | sort -rn | head -20
           exit $fail
