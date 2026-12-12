@@ -1,0 +1,34 @@
+name: History check (^ticket(1048))
+# Does Fumola's chunked sort go wrong after a long history of queried repairs, as adapton-rs 0.1.0's does?
+on:
+  push:
+    branches: [exp/1048-history]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install latest nightly
+        uses: actions-rs/toolchain@v1
+        with:
+          toolchain: nightly
+          override: true
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: jit-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: jit-${{ runner.os }}-
+      - name: Build
+        run: cargo build --release -p fumola_jit --features run --bin fumola-mixed
+      - name: Check, each mode
+        env:
+          RUST_MIN_STACK: "1073741824"
+        run: |
+          ulimit -s unlimited
+          for perf in 1 0; do for jit in 0 1; do
+            echo "== FUMOLA_PERF=$perf FUMOLA_JIT=$jit"
+            FUMOLA_PERF=$perf FUMOLA_JIT=$jit timeout 1200 target/release/fumola-mixed --log-warn eval "$(cat tools/history-check.fumola)" -i $(find fumola -name '*.fumola' | sort) 2>&1 | tail -3
+          done; done

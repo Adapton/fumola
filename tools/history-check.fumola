@@ -1,0 +1,61 @@
+// ^ticket(1048): does Fumola's sort go wrong after a long history of queried repairs, as adapton-rs's does?
+// Report 92's input, n = 300, K = 3, sticky level K + 3, demand #all; removals of input positions 0, 1, 2, ... kept.
+// (1) A query after each removal, each checked against a sort from scratch. (2) adapton-rs's minimal history: remove
+// 0..190 with no queries, query, remove 190..=256, query, remove 257, query.
+import A "fumola/system/adapton";
+import M "fumola/collections/levelTree";
+import List "fumola/collections/List";
+import R "fumola/collections/randomInput";
+import MS "fumola/examples/mergeSort/mergeSort";
+do {
+  let le = MS.natLe; let mk = MS.natOf;
+  func keyed(a : [(Symbol, Nat)], i : Nat, acc : [(Symbol, Nat)]) : [(Symbol, Nat)] { if (i >= a.size()) acc else keyed(a, i + 1, prim "arrayPushBack" (acc, (a[i].0, mk(a[i].1)))) };
+  func mergeInto(l : [Nat], r : [Nat], i : Nat, j : Nat, acc : [Nat]) : [Nat] {
+    if (i >= l.size()) prim "arrayConcat" (acc, prim "arraySlice" (r, j, r.size()))
+    else if (j >= r.size()) prim "arrayConcat" (acc, prim "arraySlice" (l, i, l.size()))
+    else if (le(l[i], r[j])) mergeInto(l, r, i + 1, j, prim "arrayPushBack" (acc, l[i]))
+    else mergeInto(l, r, i, j + 1, prim "arrayPushBack" (acc, r[j]))
+  };
+  func plainSort(a : [Nat]) : [Nat] { if (a.size() <= 1) a else { let (l, r) = prim "arraySplitAt" (a, a.size() / 2); mergeInto(plainSort(l), plainSort(r), 0, 0, []) } };
+  func sameAt(a : [Nat], b : [Nat], i : Nat) : Bool { if (i >= a.size()) true else if (a[i] == b[i]) sameAt(a, b, i + 1) else false };
+  let size = 300; let k = 3;
+  M.setStickyLevel(k + 3);
+  let raw = R.generateRandomInput(10, size);
+  func valsFrom(i : Nat, acc : [Nat]) : [Nat] { if (i >= size) acc else valsFrom(i + 1, prim "arrayPushBack" (acc, mk(raw[i].1))) };
+  // the sorted values with positions 0..=p removed
+  func want(p : Nat) : [Nat] { plainSort(valsFrom(p + 1, [])) };
+  func fresh() : (Pointer<[(Symbol, Nat)]>, Pointer<Nat>) {
+    A.reset();
+    M.setStickyLevel(k + 3);
+    let array = keyed(M.stickyInput(raw), 0, []);
+    let chunks = M.chunkInput(array, k);
+    let head = do within space `inputList { `inputHead := List.fromIter(chunks.vals()) };
+    let sorted_ = `Sorted := thunk { do within space `mergeSort { M.balancedChunkSortBy_(head, k, le) } };
+    let outTree_ = `OutTree := thunk { do within space `outputTree { M.chunkStreamTree(force (force sorted_)) } };
+    (head, outTree_)
+  };
+  func query(t : Pointer<Nat>) : [Nat] { M.chunkTreeVals(force t, []) };
+  func ok(got : [Nat], p : Nat) : Bool { let w = want(p); got.size() == w.size() and sameAt(got, w, 0) };
+  func removeAt(head : Pointer<[(Symbol, Nat)]>, p : Nat) : () { M.chunkRemove(head, M.stickySymbol(raw[p].0)) };
+  // (1)
+  let (h1, t1) = fresh();
+  let _ = query(t1);
+  func each(p : Nat) : Text {
+    if (p + 1 >= size) "none"
+    else { removeAt(h1, p); let got = query(t1); if (ok(got, p)) each(p + 1) else debug_show(p) # " (got " # debug_show(got.size()) # ", want " # debug_show(want(p).size()) # ")" }
+  };
+  let first = each(0);
+  // (2)
+  let (h2, t2) = fresh();
+  let _ = query(t2);
+  func removeRange(h : Pointer<[(Symbol, Nat)]>, p : Nat, q : Nat) : () { if (p < q) { removeAt(h, p); removeRange(h, p + 1, q) } };
+  removeRange(h2, 0, 190);
+  let ok190 = ok(query(t2), 189);
+  removeRange(h2, 190, 257);
+  let ok256 = ok(query(t2), 256);
+  removeAt(h2, 257);
+  let got257 = query(t2);
+  "HISTORY-CHECK queried-each: first wrong after removing 0..=" # first
+    # "; minimal: after 0..190 " # (if ok190 "ok" else "WRONG") # ", after 0..=256 " # (if ok256 "ok" else "WRONG")
+    # ", after 0..=257 " # (if ok(got257, 257) "ok" else "WRONG") # " (got " # debug_show(got257.size()) # ", want " # debug_show(want(257).size()) # ")"
+}
