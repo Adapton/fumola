@@ -17,6 +17,8 @@ STICKY = os.environ.get("STICKY")
 SHAPE = os.environ.get("SHAPE", "tree")
 SORT = "M.balancedChunkSortBy_(head, k, le)" if SHAPE == "balanced" else "M.chunkTreeSortBy_(force tree_, k, le)"
 sticky = f"  M.setStickyLevel({int(STICKY)});\n" if STICKY else ""
+# (^ticket(1048), diagnosis) SETTINGS="putMatchesEqualValues=false,checkDoubleUse=true": the engine's settings, after the reset
+settings = "".join(f"  `adapton(`settings)(`{kv.split('=')[0]}) := {kv.split('=')[1]};\n" for kv in os.environ.get("SETTINGS", "").split(",") if kv)
 # (^ticket(1017), ^report(92)) DEMAND=d: the output is a level tree over the sorted stream's first d elements only
 # (M.chunkStreamTreeUpTo), held in the named thunk `OutTree; the first run and each repair end at that thunk forced. No
 # walk of the whole output anywhere (it would force every merge): the checks read the prefix tree, after the clocks.
@@ -127,7 +129,7 @@ do {{
   let count = func(c : Symbol) : Nat {{ @(`adapton(`counts)(c)) }};
   let peekN = func(c : Symbol) : Nat {{ switch (A.peek(c)) {{ case (?n) n; case _ 0 }} }};
   A.reset();
-{sticky}  let size = {size}; let k = {k};
+{sticky}{settings}  let size = {size}; let k = {k};
   let clock = func() : Nat {{ prim "clockMicros" () }};
   let raw = R.generateRandomInput(10, size);
   let array = keyed(M.stickyInput(raw), 0, []);

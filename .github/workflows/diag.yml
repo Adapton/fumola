@@ -1,0 +1,45 @@
+name: Diagnosis (^ticket(1048))
+on:
+  push:
+    branches: [exp/1048-diag]
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        settings: ["", "putMatchesEqualValues=false", "checkDoubleUse=true", "forceBeginAlwaysMisses=true"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rs/toolchain@v1
+        with:
+          toolchain: nightly
+          override: true
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: jit-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: jit-${{ runner.os }}-
+      - run: cargo build --release -p fumola_jit --features run --bin fumola-mixed
+      - name: n 3000, K 4, #all, 60 kept removals, each checked
+        env:
+          RUST_MIN_STACK: "1073741824"
+          FUMOLA_PERF: "1"
+        run: |
+          ulimit -s unlimited
+          at=at:$(python3 -c "import random; print(','.join(map(str, sorted(random.Random(7).sample(range(1, 3000), 60)))))")
+          SETTINGS="${{ matrix.settings }}" FRAC=all COMPOUND=1 CHECK=1 SHAPE=balanced CMP=nat STICKY=12 python3 tools/cmp-sweep.py inductive 3000 4 $at > g.fumola
+          grep -n 'adapton(`settings' g.fumola || true
+          timeout 1500 target/release/fumola-mixed --log-warn eval "$(cat g.fumola)" -i $(find fumola -name '*.fumola' | sort) 2>&1 > out.txt; echo "exit $?"
+          tail -c 3000 out.txt | tr ' ' '\n' | grep -nE '^[0-9]+:\(' | head -0
+          python3 - <<'PY'
+          import re
+          t = open("out.txt").read()
+          edits = re.findall(r"(\d+):\((\d+), (\d+), (\d+)\)( WRONG)?", t)
+          wrong = [e[0] for e in edits if e[4]]
+          print(f"settings '${{ matrix.settings }}': {len(edits)} edits, {len(wrong)} wrong; first wrong after removing position {wrong[0] if wrong else '-'}; edit index {[e[0] for e in edits].index(wrong[0]) if wrong else '-'}")
+          print(t[-400:])
+          PY
