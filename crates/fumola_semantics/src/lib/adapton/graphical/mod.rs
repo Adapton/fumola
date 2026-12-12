@@ -274,7 +274,7 @@ pub struct Frame {
 // the full identity of a node includes a Time and MetaTime.
 pub type NodeId = (Space, Time, MetaTime);
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EdgeId(pub BigUint);
 
 pub type EdgesByEdgeId = HashMap<EdgeId, Edge>;
@@ -282,7 +282,10 @@ pub type EdgesByEdgeId = HashMap<EdgeId, Edge>;
 /// time. Keyed by pointer rather than node because an edge reads whichever version is latest
 /// when it is made, and a later version supersedes it for every reader at once. This is the
 /// recipe's `incomingEdges`, and what signaling walks.
-pub type EdgeIdsByTarget = HashMap<(Space, Time), Vector<EdgeId>>;
+// (report 92, the minimum element at K = 4 slower 50x once removed edges really left: a cell every leaf reads, as the
+// sticky level is, has thousands of readers, and a list made each removal, and each new edge's membership test, a walk
+// of them) a set ordered by edge id, the order the list had, each insert and removal O(log n)
+pub type EdgeIdsByTarget = HashMap<(Space, Time), im_rc::OrdSet<EdgeId>>;
 
 /// The status of an edge: whether what it recorded is known to agree with the graph.
 ///
@@ -524,13 +527,11 @@ impl GraphicalState {
         let source = self.current_node();
         match self.edges_by_target.get_mut(&readers_key) {
             Some(edge_ids) => {
-                if !edge_ids.contains(&id) {
-                    edge_ids.push_back(id.clone());
-                }
+                edge_ids.insert(id.clone());
             }
             None => {
                 self.edges_by_target
-                    .insert(readers_key, vector!(id.clone()));
+                    .insert(readers_key, im_rc::OrdSet::unit(id.clone()));
             }
         };
         let meta_time = self.meta_time.clone();
@@ -652,8 +653,8 @@ impl GraphicalState {
         let edge_ids = self
             .edges_by_target
             .get(&readers_key)
-            .unwrap_or(&vector!())
-            .clone();
+            .cloned()
+            .unwrap_or_default();
         edge_ids
             .into_iter()
             .map(|edge_id| {
@@ -958,9 +959,8 @@ impl GraphicalState {
             None => return,
         };
         let readers_key = (edge.target.0.clone(), edge.target.1.clone());
-        if let Some(ids) = self.edges_by_target.get(&readers_key) {
-            let kept: Vector<EdgeId> = ids.iter().filter(|id| *id != edge_id).cloned().collect();
-            self.edges_by_target.insert(readers_key, kept);
+        if let Some(ids) = self.edges_by_target.get_mut(&readers_key) {
+            ids.remove(edge_id);
         }
         self.edges.remove(edge_id);
         self.extend_history_with_event(Event::RemoveEdge(edge_id.clone()));
