@@ -1,0 +1,73 @@
+name: Fumola's performance mode, checked
+
+# ^ticket(1019): every bench mode of report 92 under FUMOLA_PERF=1 (no history, no double-use check, no counting, a new
+# meta-time shadowing the older versions), interpreted and compiled, at 2,000 elements: each output checked as the bench
+# checks it (sorted, its demanded prefix, the minimum equal to the plain scan's); any WRONG, crash or internal error fails.
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "exp/1017-*", "pr/**" ]
+    paths:
+      - "crates/**"
+      - "fumola/**"
+      - ".github/workflows/perf-check.yml"
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install latest nightly
+        uses: actions-rs/toolchain@v1
+        with:
+          toolchain: nightly
+          override: true
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: jit-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: jit-${{ runner.os }}-
+      - name: Build
+        run: cargo build --release -p fumola_jit --features run --bin fumola-mixed
+      - name: Every mode, with and without the performance mode
+        env:
+          RUST_MIN_STACK: "1073741824"
+        run: |
+          ulimit -s unlimited
+          fail=0
+          run() { # name, env..., generator args
+            local name=$1; shift
+            env "$@" STICKY=11 SHAPE=balanced CMP=nat python3 tools/cmp-sweep.py inductive 2000 8 at:3,77,500,1500,1999 > prog.fumola
+            for perf in 0 1; do for j in 0 1; do
+              out=$(FUMOLA_PERF=$perf FUMOLA_JIT=$j target/release/fumola-mixed --log-warn eval "$(cat prog.fumola)" -i $(find fumola -name '*.fumola' | sort) 2>&1 | tail -3)
+              line=$(echo "$out" | grep -o '"[^"]*chunks [0-9].*"' | head -1)
+              if [ -z "$line" ] || echo "$out" | grep -q "WRONG\|Internal\|panicked\|Error"; then echo "FAIL $name perf=$perf jit=$j: $(echo "$out" | tail -c 600)"; fail=1; else echo "ok   $name perf=$perf jit=$j: $(echo "$line" | cut -c1-160)"; fi
+            done; done
+          }
+          run "sort all" FRAC=all
+          run "sort one chunk" FRAC=one
+          run "sort fraction 0.25" FRAC=frac:0.25
+          run "sort d=500 (elements, the old demand)" DEMAND=500
+          run "minimum" MIN=1
+          run "kept, sort fraction 0.25" COMPOUND=1 FRAC=frac:0.25
+          run "kept, minimum" COMPOUND=1 MIN=1
+          run "whole output" 
+          # (^ticket(1020)) what the collection of unreached nodes does, edit by edit
+          COMPOUND=1 FRAC=all STICKY=11 SHAPE=balanced CMP=nat python3 tools/cmp-sweep.py inductive 2000 8 at:3,77,500 > gc.fumola
+          FUMOLA_GC_LOG=1 FUMOLA_PERF=1 FUMOLA_JIT=1 target/release/fumola-mixed --log-warn eval "$(cat gc.fumola)" -i $(find fumola -name '*.fumola' | sort) 2>&1 | grep "^gc:" > gc.log; grep -c "^gc: call" gc.log; grep "^gc: call, stack 0" gc.log | sort | uniq -c; grep -v "^gc: call" gc.log | head -60
+          exit $fail
+      - name: Each component of the Core and the graph, after each kept removal (^ticket(1020))
+        env:
+          RUST_MIN_STACK: "1073741824"
+        run: |
+          ulimit -s unlimited
+          for d in all one; do
+            COMPOUND=1 FRAC=$d SIZES=1 STICKY=11 SHAPE=balanced CMP=nat python3 tools/cmp-sweep.py inductive 2000 8 at:3,77,500,900,1200,1500,1700,1999 > sizes.fumola
+            echo "== FRAC=$d, perf mode, interpreted"
+            # (entries only: JSON bytes of a thunk's body write its closure's environment, whole modules, and ran past an hour)
+            FUMOLA_PERF=1 FUMOLA_JIT=0 timeout 900 target/release/fumola-mixed --log-warn eval "$(cat sizes.fumola)" -i $(find fumola -name '*.fumola' | sort) 2>&1 | tail -2 | python3 tools/sizes-table.py
+          done

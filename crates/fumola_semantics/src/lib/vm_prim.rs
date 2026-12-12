@@ -83,6 +83,55 @@ pub fn call_prim_function<A: Active>(
         ArraySlice => array::slice(active, args),
         ArrayConcat => array::concat(active, args),
         ArraySort => array::sort(active, args),
+        PerfMode => {
+            *active.cont() = Cont::Value_(Value::Bool(perf_mode()).into());
+            Ok(Step {})
+        }
+        RssKb => {
+            *active.cont() = Cont::Value_(Value::Nat(rss_kb().into()).into());
+            Ok(Step {})
+        }
+        // (^ticket(1020)) each component of the Core state and of the graph: [(name, entries, bytes)]; the argument says
+        // whether to measure bytes (each component written as JSON to a counter), else 0
+        CoreSizes => {
+            let bytes = matches!(&*args, Value::Bool(true));
+            use crate::adapton::graphical::erased_size::json_len as jl;
+            use fumola_syntax::shared::Share as _;
+            let mut rows: Vec<(String, usize, usize)> = vec![];
+            let (cells, iters) = active.store().sizes();
+            let store_b = if bytes { jl(&*active.store()) } else { 0 };
+            rows.push(("core.store".into(), cells, store_b));
+            rows.push(("core.store.arrayIters".into(), iters, 0));
+            let env_n = active.env().len();
+            let env_b = if bytes { jl(&*active.env()) } else { 0 };
+            rows.push(("core.env".into(), env_n, env_b));
+            let st_n = active.stack().len();
+            let st_b = if bytes { jl(&*active.stack()) } else { 0 };
+            rows.push(("core.stack".into(), st_n, st_b));
+            let dp_n = active.debug_print_out().len();
+            let dp_b = if bytes {
+                jl(&*active.debug_print_out())
+            } else {
+                0
+            };
+            rows.push(("core.debugPrintOut".into(), dp_n, dp_b));
+            let mf_n = active.module_files().map.len();
+            rows.push(("core.moduleFiles".into(), mf_n, 0));
+            rows.extend(active.adapton().component_sizes(bytes));
+            let out: crate::arr::Arr = rows
+                .into_iter()
+                .map(|(n, e, b)| {
+                    Value::Tuple(crate::tup![
+                        Value::Text(n.into()).share(),
+                        Value::Nat(e.into()).share(),
+                        Value::Nat(b.into()).share()
+                    ])
+                    .share()
+                })
+                .collect();
+            *active.cont() = Cont::Value_(Value::Array(fumola_syntax::ast::Mut::Const, out).into());
+            Ok(Step {})
+        }
         ClockMicros => {
             crate::vm_jit::clock_tick();
             *active.cont() = Cont::Value_(Value::Nat(clock_micros().into()).into());
@@ -194,6 +243,29 @@ pub fn call_prim_function<A: Active>(
                 Ok(Step {})
             }
         },
+        // (^report(92), the demand's #fraction) a Nat as a Float, and a Float's floor as a Nat (0 below zero)
+        NatToFloat => match &*args {
+            Value::Nat(n) => {
+                use num_traits::ToPrimitive;
+                *active.cont() =
+                    cont_value(Value::Float(n.to_f64().unwrap_or(f64::INFINITY).into()));
+                Ok(Step {})
+            }
+            _ => type_mismatch!(file!(), line!()),
+        },
+        FloatToNat => match &*args {
+            Value::Float(f) => {
+                let x = f.0.floor();
+                let n = if x.is_finite() && x > 0.0 {
+                    num_bigint::BigUint::from(x as u64)
+                } else {
+                    num_bigint::BigUint::from(0u32)
+                };
+                *active.cont() = cont_value(Value::Nat(n));
+                Ok(Step {})
+            }
+            _ => type_mismatch!(file!(), line!()),
+        },
         ReifyValue => {
             use crate::value::ToMotoko;
             *active.cont() = cont_value(args.to_motoko().map_err(Interruption::ValueError)?);
@@ -253,7 +325,10 @@ pub fn call_prim_function<A: Active>(
                 crate::adapton::Strategy::Simple => "simple",
                 crate::adapton::Strategy::Graphical => "graphical",
             };
-            *active.cont() = cont_value(Value::Variant(fumola_syntax::ast::Id::new(tag.to_string()), None));
+            *active.cont() = cont_value(Value::Variant(
+                fumola_syntax::ast::Id::new(tag.to_string()),
+                None,
+            ));
             Ok(Step {})
         }
         AdaptonHere => {
@@ -579,8 +654,8 @@ mod collection {
 /// no booleans or tuples yet), so a chunk of (element, symbol) pairs sorts by its elements, its symbols breaking ties.
 mod array {
     use super::*;
-    use fumola_syntax::shared::Share;
     use crate::value::usize_from_biguint;
+    use fumola_syntax::shared::Share;
     use std::cmp::Ordering;
 
     fn args_n(args: Value_, n: usize) -> Option<Vec<Value_>> {
@@ -612,7 +687,10 @@ mod array {
     pub fn pop_back<A: Active>(active: &mut A, args: Value_) -> Result<Step, Interruption> {
         if let Value::Array(m, mut vs) = args.get() {
             let last = vs.pop_back().ok_or(Interruption::IndexOutOfBounds)?;
-            answer(active, Value::Tuple(crate::tup![Value::Array(m, vs).share(), last]))
+            answer(
+                active,
+                Value::Tuple(crate::tup![Value::Array(m, vs).share(), last]),
+            )
         } else {
             type_mismatch!(file!(), line!())
         }
@@ -627,7 +705,13 @@ mod array {
                 return Err(Interruption::IndexOutOfBounds);
             }
             let right = left.split_off(i);
-            answer(active, Value::Tuple(crate::tup![Value::Array(m.clone(), left).share(), Value::Array(m, right).share()]))
+            answer(
+                active,
+                Value::Tuple(crate::tup![
+                    Value::Array(m.clone(), left).share(),
+                    Value::Array(m, right).share()
+                ]),
+            )
         } else {
             type_mismatch!(file!(), line!())
         }
@@ -708,9 +792,13 @@ mod array {
     /// `Id` symbols, which Fumola keeps incomparable) are a type mismatch.
     pub fn sort<A: Active>(active: &mut A, args: Value_) -> Result<Step, Interruption> {
         if let Value::Array(m, vs) = args.get() {
-            let items: Vec<(Value, Value_)> = vs.iter().map(|v| (v.get(), v.fast_clone())).collect();
+            let items: Vec<(Value, Value_)> =
+                vs.iter().map(|v| (v.get(), v.fast_clone())).collect();
             match merge_sort(items) {
-                Some(sorted) => answer(active, Value::Array(m, sorted.into_iter().map(|(_, v)| v).collect())),
+                Some(sorted) => answer(
+                    active,
+                    Value::Array(m, sorted.into_iter().map(|(_, v)| v).collect()),
+                ),
                 None => type_mismatch!(file!(), line!()),
             }
         } else {
@@ -731,4 +819,44 @@ fn clock_micros() -> u64 {
 #[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
 fn clock_micros() -> u64 {
     0
+}
+
+/// The process's resident memory now, in KiB, from /proc/self/statm (its second field, pages); 0 where it cannot be read.
+pub fn rss_kb() -> u64 {
+    // (^report(92), fair to every approach) memory freed but kept by the allocator handed back first, so the reading
+    // is what is live, not what glibc held on to
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        unsafe {
+            malloc_trim(0);
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Ok(s) = std::fs::read_to_string("/proc/self/statm") {
+            if let Some(pages) = s
+                .split_whitespace()
+                .nth(1)
+                .and_then(|x| x.parse::<u64>().ok())
+            {
+                return pages * 4;
+            }
+        }
+    }
+    0
+}
+
+/// Fumola's performance mode (^ticket(1019); Matthew, 2026-12-12: "an optimized (performance) mode for Fumola"): on when
+/// FUMOLA_PERF=1, read once. The graph keeps no history, puts skip the double-use check, and the library's counters
+/// (Counters.fumola, by `prim "perfMode"`) count nothing, so a timed run measures the graph, not its instruments.
+pub fn perf_mode() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("FUMOLA_PERF")
+            .map(|v| v == "1")
+            .unwrap_or(false)
+    })
 }

@@ -202,6 +202,18 @@ pub struct GraphicalState {
     // Imposes at worst O(1) logging overhead to any operation.
     // Eventually, offer a flag to toggle it off, for maximum performance.
     pub history: History,
+    /// (^ticket(1020), the performance mode) nodes that lost a reader during the change propagation under way: checked
+    /// once it is complete, and those that no edge reaches any more removed (`collect_unreached`)
+    #[serde(default)]
+    pub unreached: Vector<NodeId>,
+    /// (^ticket(1020)) the stack depth at which the force that began the change propagation under way began: when a
+    /// force or a repair finishes with the stack back at this depth, the propagation is complete
+    #[serde(default)]
+    pub propagation_depth: Option<usize>,
+    /// (performance mode) the newest edge from the top level to each target: the only one of them that matters, as what
+    /// keeps the target read; the top level, being no thunk, is never repaired
+    #[serde(default)]
+    pub top_edges: HashMap<(Space, Time), EdgeId>,
 }
 
 // PartialEq, Eq and Hash so that a history can be a `Value::AdaptonHistory` -- a value form
@@ -266,7 +278,7 @@ pub struct Frame {
 // the full identity of a node includes a Time and MetaTime.
 pub type NodeId = (Space, Time, MetaTime);
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct EdgeId(pub BigUint);
 
 pub type EdgesByEdgeId = HashMap<EdgeId, Edge>;
@@ -274,7 +286,10 @@ pub type EdgesByEdgeId = HashMap<EdgeId, Edge>;
 /// time. Keyed by pointer rather than node because an edge reads whichever version is latest
 /// when it is made, and a later version supersedes it for every reader at once. This is the
 /// recipe's `incomingEdges`, and what signaling walks.
-pub type EdgeIdsByTarget = HashMap<(Space, Time), Vector<EdgeId>>;
+// (report 92, the minimum element at K = 4 slower 50x once removed edges really left: a cell every leaf reads, as the
+// sticky level is, has thousands of readers, and a list made each removal, and each new edge's membership test, a walk
+// of them) a set ordered by edge id, the order the list had, each insert and removal O(log n)
+pub type EdgeIdsByTarget = HashMap<(Space, Time), im_rc::OrdSet<EdgeId>>;
 
 /// The status of an edge: whether what it recorded is known to agree with the graph.
 ///
@@ -367,14 +382,32 @@ impl Node {
     }
 }
 
+/// Whether the graph keeps its `History` (every event, node version and edge, an output only, used by no algorithm):
+/// on unless FUMOLA_ADAPTON_HISTORY=0, read once. Off, a long run's memory is the graph's, not its log's (^report(92)).
+fn history_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        !crate::vm_prim::perf_mode()
+            && std::env::var("FUMOLA_ADAPTON_HISTORY")
+                .map(|v| v != "0")
+                .unwrap_or(true)
+    })
+}
+
 impl GraphicalState {
     fn extend_history_with_event(&mut self, ev: Event) {
+        if !history_on() {
+            return;
+        }
         self.history.events.push_back(EventHistoryItem {
             meta_time: self.meta_time.clone(),
             event: ev,
         });
     }
     fn extend_history_with_node_update(&mut self, node_id: NodeId, node: Node) {
+        if !history_on() {
+            return;
+        }
         self.history.nodes.push_back(NodeHistoryItem {
             meta_time: self.meta_time.clone(),
             node_id,
@@ -382,6 +415,9 @@ impl GraphicalState {
         });
     }
     fn extend_history_with_edge_update(&mut self, edge_id: EdgeId) -> Res<()> {
+        if !history_on() {
+            return Ok(());
+        }
         let edge = self
             .edges
             .get(&edge_id)
@@ -463,18 +499,32 @@ impl GraphicalState {
     ) -> Res<EdgeId> {
         let id = self.next_edge_id.clone();
         self.next_edge_id = self.next_edge_id.next();
-        self.trace.push_back(id.clone());
-        let source = self.current_node();
         let readers_key = (target.0.clone(), target.1.clone());
+        // (^ticket(1020), the component table after the shadowed-trace fix, 12-12: the edges still grew by 9.1 a kept
+        // removal, all of it the top level's own trace) the top level is no thunk, so nothing repairs it, and of its
+        // edges to one target only the newest matters, as what keeps that target read; in the performance mode a new
+        // top-level edge replaces the earlier ones to its target. Inside a thunk every edge stays: repair walks them all
+        // (report 92: the scan that kept only the newest top-level edge per target walked the whole top-level trace for each
+        // new edge, quadratic in a removal's walk of the input list: the minimum element at K = 4 repaired in 890 ms, not
+        // 44) the newest top-level edge to each target is kept in a map, and the top level's edges stay out of its trace,
+        // which nothing repairs
+        let top_level = crate::vm_prim::perf_mode() && self.stack.is_empty();
+        if top_level {
+            if let Some(old) = self.top_edges.insert(readers_key.clone(), id.clone()) {
+                self.remove_edge(&old);
+            }
+        }
+        if !top_level {
+            self.trace.push_back(id.clone());
+        }
+        let source = self.current_node();
         match self.edges_by_target.get_mut(&readers_key) {
             Some(edge_ids) => {
-                if !edge_ids.contains(&id) {
-                    edge_ids.push_back(id.clone());
-                }
+                edge_ids.insert(id.clone());
             }
             None => {
                 self.edges_by_target
-                    .insert(readers_key, vector!(id.clone()));
+                    .insert(readers_key, im_rc::OrdSet::unit(id.clone()));
             }
         };
         let meta_time = self.meta_time.clone();
@@ -486,11 +536,13 @@ impl GraphicalState {
             // Every edge is made aligned: it records what it observed just now.
             status: Align::Aligned,
         };
-        self.history.edges.push_back(EdgeHistoryItem {
-            meta_time: self.meta_time.clone(),
-            edge_id: id.clone(),
-            edge: edge.clone(),
-        });
+        if history_on() {
+            self.history.edges.push_back(EdgeHistoryItem {
+                meta_time: self.meta_time.clone(),
+                edge_id: id.clone(),
+                edge: edge.clone(),
+            });
+        }
         self.edges.insert(id.clone(), edge);
         Ok(id)
     }
@@ -594,8 +646,8 @@ impl GraphicalState {
         let edge_ids = self
             .edges_by_target
             .get(&readers_key)
-            .unwrap_or(&vector!())
-            .clone();
+            .cloned()
+            .unwrap_or_default();
         edge_ids
             .into_iter()
             .map(|edge_id| {
@@ -645,7 +697,33 @@ impl GraphicalState {
     fn insert_version(&mut self, pointer: &Pointer, time: &Time, node: Node) -> NodeId {
         let mut by_meta = HashMap::new();
         by_meta.insert(self.meta_time.clone(), node);
+        // (^ticket(1019); Matthew, 2026-12-12: "in performance mode, metaTimes shadow earlier ones for the same space-time
+        // coordinate") in the performance mode only the newest version is kept; else every version, unioned
+        // (^ticket(1020), the perf check's component table 12-12: the graph's edges grew by 46 a kept removal while its
+        // nodes held at 116) a version the new one shadows takes its trace with it: its edges leave `edges` and the
+        // readers index, and their targets become candidates for collection. Else a thunk put again under its name with
+        // a new body left its old trace live, every edge holding the value it saw and keeping its target read
+        if crate::vm_prim::perf_mode() {
+            let old: Vec<Node> = self
+                .space_time
+                .get(pointer)
+                .and_then(|by_time| by_time.get(time))
+                .map(|by_meta| by_meta.values().cloned().collect())
+                .unwrap_or_default();
+            for node in old {
+                if let Node::Thunk(t) = node {
+                    for edge_id in t.trace.iter() {
+                        if let Some(e) = self.edges.get(edge_id) {
+                            let target = e.target.clone();
+                            self.unreached.push_back(target);
+                        }
+                        self.remove_edge(edge_id);
+                    }
+                }
+            }
+        }
         let by_time = match self.space_time.get(pointer) {
+            Some(by_time) if crate::vm_prim::perf_mode() => by_time.update(time.clone(), by_meta),
             Some(by_time) => by_time.update_with(time.clone(), by_meta, |old, new| old.union(new)),
             None => HashMap::new().update(time.clone(), by_meta),
         };
@@ -695,11 +773,175 @@ impl GraphicalState {
             Align::Aligned => Event::EdgeAligned(edge_id.clone()),
         };
         self.extend_history_with_event(event);
-        self.history.edges.push_back(EdgeHistoryItem {
-            meta_time: self.meta_time.clone(),
-            edge_id: edge_id.clone(),
-            edge,
-        });
+        if history_on() {
+            self.history.edges.push_back(EdgeHistoryItem {
+                meta_time: self.meta_time.clone(),
+                edge_id: edge_id.clone(),
+                edge,
+            });
+        }
+    }
+
+    /// (^ticket(1020); Matthew, 2026-12-12: "do we have a way to remove cached items with ref count of zero?"; "we should
+    /// defer that removal step to after a complete change propagation") In the performance mode, once a change
+    /// propagation is complete (nothing on the stack), each node that lost a reader during it, and that no edge reaches
+    /// any more -- no thunk reads, forces or allocates it -- is removed with every version of it, and its own outgoing
+    /// edges with it, which may leave more nodes unreached, removed in turn.
+    fn collect_unreached(&mut self) {
+        // (diagnosis: FUMOLA_GC_LOG=1 prints each call's stack depth, candidates, and what it removed)
+        let log = std::env::var("FUMOLA_GC_LOG")
+            .map(|v| v == "1")
+            .unwrap_or(false);
+        if log && crate::vm_prim::perf_mode() {
+            eprintln!(
+                "gc: call, stack {}, propagation began at {:?}, candidates {}",
+                self.stack.len(),
+                self.propagation_depth,
+                self.unreached.len()
+            );
+        }
+        // the propagation is complete when the force that began it has finished: the stack back at its depth
+        if self.propagation_depth != Some(self.stack.len()) {
+            return;
+        }
+        self.propagation_depth = None;
+        if !crate::vm_prim::perf_mode() || self.unreached.is_empty() {
+            return;
+        }
+        let (mut checked, mut removed, mut still_read) = (0usize, 0usize, 0usize);
+        let mut work: Vec<NodeId> = self.unreached.iter().cloned().collect();
+        self.unreached = Vector::new();
+        while let Some(id) = work.pop() {
+            let key = (id.0.clone(), id.1.clone());
+            let read = self
+                .edges_by_target
+                .get(&key)
+                .map_or(false, |ids| !ids.is_empty());
+            checked += 1;
+            if read || id == self.current_node {
+                still_read += 1;
+                continue;
+            }
+            let by_time = match self.space_time.get(&id.0) {
+                Some(by_time) => by_time.clone(),
+                None => continue,
+            };
+            let versions = match by_time.get(&id.1) {
+                Some(v) => v.clone(),
+                None => continue,
+            };
+            for (_, node) in versions.iter() {
+                if let Node::Thunk(t) = node {
+                    for edge_id in t.trace.iter() {
+                        if let Some(e) = self.edges.get(edge_id) {
+                            work.push(e.target.clone());
+                        }
+                        self.remove_edge(edge_id);
+                    }
+                }
+            }
+            let rest = by_time.without(&id.1);
+            self.space_time = if rest.is_empty() {
+                self.space_time.without(&id.0)
+            } else {
+                self.space_time.update(id.0.clone(), rest)
+            };
+            self.edges_by_target.remove(&key);
+            removed += 1;
+        }
+        if log {
+            eprintln!("gc: checked {checked}, still read {still_read}, removed {removed}");
+        }
+    }
+
+    /// (^ticket(1020); Matthew, 2026-12-12: "measure each component of the Fumola Core state. And each component of the
+    /// DCG. We can measure this, rather than keep counts.") each component of the graph: its entries, and its size as
+    /// serialized JSON when `bytes` is asked (shared values are written once per place they appear, so this is an
+    /// upper bound on what they hold, and a measure of where they are reached from)
+    pub fn component_sizes(&self, bytes: bool) -> Vec<(String, usize, usize)> {
+        let b = |x: &dyn erased_size::Ser| if bytes { x.json_len_dyn() } else { 0 };
+        let mut versions = 0usize;
+        let mut node_slots = 0usize;
+        let (mut thunks, mut cells, mut trace_edges, mut results) =
+            (0usize, 0usize, 0usize, 0usize);
+        let (mut thunk_bytes, mut cell_bytes, mut result_bytes, mut body_bytes) =
+            (0usize, 0usize, 0usize, 0usize);
+        for (_, by_time) in self.space_time.iter() {
+            node_slots += by_time.len();
+            for (_, by_meta) in by_time.iter() {
+                versions += by_meta.len();
+                for (_, node) in by_meta.iter() {
+                    match node {
+                        Node::Thunk(t) => {
+                            thunks += 1;
+                            trace_edges += t.trace.len();
+                            if bytes {
+                                thunk_bytes += erased_size::json_len(node);
+                                body_bytes += erased_size::json_len(&t.body);
+                            }
+                            if let Some(r) = &t.result {
+                                results += 1;
+                                if bytes {
+                                    result_bytes += erased_size::json_len(r);
+                                }
+                            }
+                        }
+                        Node::NonThunk(v) => {
+                            cells += 1;
+                            if bytes {
+                                cell_bytes += erased_size::json_len(v);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let delayed: usize = self.time_space.iter().map(|(_, m)| m.len()).sum();
+        let readers: usize = self.edges_by_target.iter().map(|(_, ids)| ids.len()).sum();
+        let empty_readers = self
+            .edges_by_target
+            .iter()
+            .filter(|(_, ids)| ids.is_empty())
+            .count();
+        let frame_trace: usize = self.stack.iter().map(|f| f.trace.len()).sum();
+        vec![
+            ("dcg.spaces".into(), self.space_time.len(), 0),
+            ("dcg.nodeSlots".into(), node_slots, 0),
+            ("dcg.versions".into(), versions, b(&self.space_time)),
+            ("dcg.thunkNodes".into(), thunks, thunk_bytes),
+            ("dcg.thunkBodies".into(), thunks, body_bytes),
+            ("dcg.thunkResults".into(), results, result_bytes),
+            ("dcg.thunkTraceEdges".into(), trace_edges, 0),
+            ("dcg.cellNodes".into(), cells, cell_bytes),
+            ("dcg.delayed".into(), delayed, b(&self.time_space)),
+            ("dcg.edges".into(), self.edges.len(), b(&self.edges)),
+            (
+                "dcg.readersKeys".into(),
+                self.edges_by_target.len(),
+                b(&self.edges_by_target),
+            ),
+            ("dcg.readersEdges".into(), readers, 0),
+            ("dcg.readersEmptyKeys".into(), empty_readers, 0),
+            ("dcg.stackFrames".into(), self.stack.len(), b(&self.stack)),
+            ("dcg.stackFrameTraces".into(), frame_trace, 0),
+            ("dcg.trace".into(), self.trace.len(), b(&self.trace)),
+            ("dcg.unreached".into(), self.unreached.len(), 0),
+            (
+                "dcg.history.events".into(),
+                self.history.events.len(),
+                b(&self.history.events),
+            ),
+            (
+                "dcg.history.nodes".into(),
+                self.history.nodes.len(),
+                b(&self.history.nodes),
+            ),
+            (
+                "dcg.history.edges".into(),
+                self.history.edges.len(),
+                b(&self.history.edges),
+            ),
+        ]
     }
 
     /// Take an edge out of the live graph -- `edges` and the readers index -- leaving it in
@@ -710,9 +952,8 @@ impl GraphicalState {
             None => return,
         };
         let readers_key = (edge.target.0.clone(), edge.target.1.clone());
-        if let Some(ids) = self.edges_by_target.get(&readers_key) {
-            let kept: Vector<EdgeId> = ids.iter().filter(|id| *id != edge_id).cloned().collect();
-            self.edges_by_target.insert(readers_key, kept);
+        if let Some(ids) = self.edges_by_target.get_mut(&readers_key) {
+            ids.remove(edge_id);
         }
         self.edges.remove(edge_id);
         self.extend_history_with_event(Event::RemoveEdge(edge_id.clone()));
@@ -950,6 +1191,9 @@ impl CacheState for GraphicalState {
             time: Time::Now,
             current_node: Self::root_node(),
             history: History::new(),
+            unreached: Vector::new(),
+            propagation_depth: None,
+            top_edges: HashMap::new(),
         }
     }
 
@@ -1060,6 +1304,12 @@ impl CacheState for GraphicalState {
         counts: &mut Counts,
         pointer: Pointer,
     ) -> Res<ForceBeginResult> {
+        // (^ticket(1020)) the outermost force begins only once the change propagation before it is complete: the
+        // nodes that propagation left unreached are collected here (the end of a repair can leave frames on the stack,
+        // so the collection at its end found none; FUMOLA_GC_LOG showed candidates at every depth but 0)
+        if self.propagation_depth.is_none() {
+            self.propagation_depth = Some(self.stack.len());
+        }
         self.meta_time.incr();
         let (node_id, node) = {
             let (i, n) = self.get_node(&pointer)?;
@@ -1105,6 +1355,7 @@ impl CacheState for GraphicalState {
                 if !signaled {
                     counts.force_begin_cache_hit += 1;
                     self.extend_history_with_event(Event::ForceEnd(edge_id));
+                    self.collect_unreached();
                     Ok(ForceBeginResult::CacheHit(cache_meta, cache_value))
                 } else {
                     counts.repairs += 1;
@@ -1166,6 +1417,7 @@ impl CacheState for GraphicalState {
             // `force_end` is reached only from the force this pops.
             _ => return Err(Error::UnreachableForceEnd),
         };
+        self.collect_unreached();
         Ok(())
     }
 
@@ -1242,6 +1494,7 @@ impl CacheState for GraphicalState {
             self.pop_stack()?;
             self.extend_history_with_event(Event::RepairEnd(rf.node_id, RepairOutcome::Aligned));
             self.extend_history_with_event(Event::ForceEnd(rf.demand_edge));
+            self.collect_unreached();
             return Ok(RepairStep::Aligned(meta, value));
         }
         let (space, body) = match self.node_by_id(&rf.node_id) {
@@ -1250,6 +1503,11 @@ impl CacheState for GraphicalState {
         };
         self.pop_stack()?;
         for edge_id in rf.trace.iter() {
+            if crate::vm_prim::perf_mode() {
+                if let Some(e) = self.edges.get(edge_id) {
+                    self.unreached.push_back(e.target.clone());
+                }
+            }
             self.remove_edge(edge_id); // del-edges-out; Algorithm 1 line 13
         }
         self.meta_time.incr();
@@ -1355,5 +1613,32 @@ impl CacheState for GraphicalState {
     fn history(&self) -> Res<History> {
         // Three `im_rc::Vector` clones: reference bumps, whatever the history holds.
         Ok(self.history.clone())
+    }
+}
+
+/// (^ticket(1020)) the length of a value's JSON, written to a counter, not a buffer
+pub mod erased_size {
+    pub trait Ser {
+        fn json_len_dyn(&self) -> usize;
+    }
+    impl<T: serde::Serialize> Ser for T {
+        fn json_len_dyn(&self) -> usize {
+            json_len(self)
+        }
+    }
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 += buf.len();
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    pub fn json_len<T: serde::Serialize + ?Sized>(x: &T) -> usize {
+        let mut c = Count(0);
+        let _ = serde_json::to_writer(&mut c, x);
+        c.0
     }
 }
