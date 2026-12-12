@@ -1063,6 +1063,8 @@ pub enum PrimFunction {
     AtSignVar(String),
     DebugPrint,
     NatToText,
+    NatToFloat,
+    FloatToNat,
     SymbolLevel,
     /// Arrays as the persistent vectors they are (im_rc): an element pushed or popped at the back, split at an index, sliced,
     /// two concatenated, each in O(log n); and sorted, by the order `<=` has (Fumola#117's chunked leaves; ^ticket(990)).
@@ -1075,6 +1077,12 @@ pub enum PrimFunction {
     /// Microseconds since the process began, for benches that time their own steps (^ticket(1003)); not deterministic, so
     /// only for code outside the graph's memoized thunks. 0 where there is no clock (wasm).
     ClockMicros,
+    /// The process's resident memory now, in KiB (/proc/self/statm), for benches that follow their own memory edit by edit
+    /// (^report(92)); not deterministic, so only outside the graph's memoized thunks. 0 where there is none (wasm).
+    RssKb,
+    CoreSizes,
+    /// Whether Fumola runs in its performance mode (FUMOLA_PERF=1): the library's counters skip their counting.
+    PerfMode,
     AdaptonScratch,
     SymbolHash,
     IntoSymbol,
@@ -1109,6 +1117,8 @@ impl PrimFunction {
             "\"adaptonPoke\"" => AdaptonPoke,
             "\"print\"" => DebugPrint,
             "\"natToText\"" => NatToText,
+            "\"natToFloat\"" => NatToFloat,
+            "\"floatToNat\"" => FloatToNat,
             "\"symbolLevel\"" => SymbolLevel,
             "\"arrayPushBack\"" => ArrayPushBack,
             "\"arrayPopBack\"" => ArrayPopBack,
@@ -1117,6 +1127,9 @@ impl PrimFunction {
             "\"arrayConcat\"" => ArrayConcat,
             "\"arraySort\"" => ArraySort,
             "\"clockMicros\"" => ClockMicros,
+            "\"rssKb\"" => RssKb,
+            "\"coreSizes\"" => CoreSizes,
+            "\"perfMode\"" => PerfMode,
             "\"adaptonScratch\"" => AdaptonScratch,
             "\"symbolHash\"" => SymbolHash,
             "\"intoSymbol\"" => IntoSymbol,

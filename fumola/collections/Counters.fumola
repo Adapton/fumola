@@ -27,29 +27,34 @@ module {
 
     /// One more than it stood at, counting an absent counter as zero.
     public func inc(symbol : Symbol) {
-        let p = ptr(symbol);
-        switch (A.peekCell(p)) {
-            case null { A.poke(p, 1) };
-            case _ {
-                switch (A.peek(symbol)) {
-                    case null { A.poke(p, 1) };
-                    case (?n) { A.poke(p, n + 1) };
-                }
-            };
+        // (^ticket(1019)) nothing counted in Fumola's performance mode
+        if (not (prim "perfMode" ())) {
+            let p = ptr(symbol);
+            switch (A.peekCell(p)) {
+                case null { A.poke(p, 1) };
+                case _ {
+                    switch (A.peek(symbol)) {
+                        case null { A.poke(p, 1) };
+                        case (?n) { A.poke(p, n + 1) };
+                    }
+                };
+            }
         }
     };
 
     /// n more than it stood at (^ticket(996): the elements a chunk sorts).
     public func add(symbol : Symbol, n : Nat) {
-        let p = ptr(symbol);
-        switch (A.peekCell(p)) {
-            case null { A.poke(p, n) };
-            case _ {
-                switch (A.peek(symbol)) {
-                    case null { A.poke(p, n) };
-                    case (?m) { A.poke(p, m + n) };
-                }
-            };
+        if (not (prim "perfMode" ())) {
+            let p = ptr(symbol);
+            switch (A.peekCell(p)) {
+                case null { A.poke(p, n) };
+                case _ {
+                    switch (A.peek(symbol)) {
+                        case null { A.poke(p, n) };
+                        case (?m) { A.poke(p, m + n) };
+                    }
+                };
+            }
         }
     };
 
