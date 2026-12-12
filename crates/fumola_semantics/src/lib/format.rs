@@ -316,6 +316,8 @@ impl ToDoc for PrimFunction {
             PrimFunction::AtSignVar(s) => kwd("@").append(str(s.as_str())),
             PrimFunction::DebugPrint => str("\"debugPrint\""),
             PrimFunction::NatToText => str("\"natToText\""),
+            PrimFunction::NatToFloat => str("\"natToFloat\""),
+            PrimFunction::FloatToNat => str("\"floatToNat\""),
             PrimFunction::ReflectValue => str("\"reifyValue\""),
             PrimFunction::ReifyValue => str("\"reifyValue\""),
             PrimFunction::Collection(_) => unrendered("a collection prim"),

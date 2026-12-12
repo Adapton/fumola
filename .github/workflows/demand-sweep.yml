@@ -11,8 +11,8 @@ on:
         description: 'chunk levels, a JSON list'
         default: '[8, 12]'
       demands:
-        description: 'demands, each a fraction of the chunks (1c one chunk, a/b, all), space separated'
-        default: '1c 1/50 1/10 1/4 1/2 all'
+        description: 'demands, each a fraction of the chunks (M.Demand: all, one, half, quarter, count:N chunks, frac:F), space separated'
+        default: 'one frac:0.02 frac:0.1 quarter half all'
 
 jobs:
   sweep:
@@ -62,7 +62,7 @@ jobs:
           set -o pipefail
           lscpu | grep -E 'Model name|^CPU\(s\)' || true
           ulimit -s unlimited
-          for d in ${{ inputs.demands || '1c 1/50 1/10 1/4 1/2 all' }}; do
+          for d in ${{ inputs.demands || 'one frac:0.02 frac:0.1 quarter half all' }}; do
             FRAC=$d SWEEP_GEN=cmp-sweep.py SHAPE=balanced CMP=nat ROUNDS=3 COUNT=30 timeout 3000 python3 tools/report87-data.py target/release/fumola-mixed 50000:${{ matrix.k }}@compiled 2>&1 | tee -a report92-k${{ matrix.k }}.jsonl
           done
       - uses: actions/upload-artifact@v4

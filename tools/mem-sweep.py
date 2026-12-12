@@ -11,7 +11,7 @@ BIN, N = sys.argv[1], int(sys.argv[2])
 MODS = sorted(os.path.join(dp, f)[len(ROOT) + 1:] for dp, _, fs in os.walk(os.path.join(ROOT, "fumola")) for f in fs if f.endswith(".fumola"))
 COUNT = int(os.environ.get("COUNT", "100")); ROUNDS = int(os.environ.get("ROUNDS", "2"))
 # (12-12, Matthew: "chunk count fraction") the demand a fraction of the chunks, counted in chunks (cmp-sweep.py FRAC)
-ARMS = [("plain", 8, {"ARM": "plain"}), ("sort one chunk", 8, {"FRAC": "1c"}), ("sort 1/4", 8, {"FRAC": "1/4"}),
+ARMS = [("plain", 8, {"ARM": "plain"}), ("sort one chunk", 8, {"FRAC": "one"}), ("sort quarter", 8, {"FRAC": "quarter"}),
         ("sort all", 8, {"FRAC": "all"}), ("sort all", 12, {"FRAC": "all"}), ("least", 8, {"MIN": "1"})]
 which = "at:" + ",".join(map(str, sorted(random.Random(7).sample(range(1, N), COUNT))))
 print(json.dumps({"meta": {"n": N, "count": COUNT, "rounds": ROUNDS, "sha": os.environ.get("GITHUB_SHA", ""), "run": os.environ.get("GITHUB_RUN_ID", ""),

@@ -123,7 +123,9 @@ pub(crate) fn prim(name: &str, arg: &Value) -> anyhow::Result<Value_> {
 pub(crate) fn prim_parts(name: &str, parts: &[Value_]) -> anyhow::Result<Value_> {
     let nat = |v: &Value_| -> anyhow::Result<usize> {
         match &**v {
-            Value::Nat(n) => n.to_usize().ok_or_else(|| anyhow::Error::msg("an index past usize")),
+            Value::Nat(n) => n
+                .to_usize()
+                .ok_or_else(|| anyhow::Error::msg("an index past usize")),
             _ => err("an index that is not a Nat"),
         }
     };
@@ -160,16 +162,44 @@ pub(crate) fn prim_parts(name: &str, parts: &[Value_]) -> anyhow::Result<Value_>
             let a = array(&parts[0])?;
             let mut xs: Vec<(BigInt, Value_)> = vec![];
             for v in a.iter() {
-                xs.push((int_of(v).ok_or_else(|| anyhow::Error::msg("arraySort here sorts numbers only"))?, v.clone()));
+                xs.push((
+                    int_of(v)
+                        .ok_or_else(|| anyhow::Error::msg("arraySort here sorts numbers only"))?,
+                    v.clone(),
+                ));
             }
             xs.sort_by(|p, q| p.0.cmp(&q.0));
             arr(xs.into_iter().map(|(_, v)| v).collect())
         }
         "ClockMicros" => Value::Nat(BigUint::from(0u32)).share(), // (replaced in the import, which has the clock)
         "RssKb" => Value::Nat(BigUint::from(0u32)).share(), // (replaced in the import, which reads the host's memory)
-        "CoreSizes" => return err("coreSizes measures the interpreter's Core; run it interpreted (FUMOLA_JIT=0)"),
+        "CoreSizes" => {
+            return err(
+                "coreSizes measures the interpreter's Core; run it interpreted (FUMOLA_JIT=0)",
+            );
+        }
+        "NatToFloat" => match &*parts[0] {
+            Value::Nat(n) => Value::Float(n.to_f64().unwrap_or(f64::INFINITY).into()).share(),
+            _ => return err("natToFloat of something but a Nat"),
+        },
+        "FloatToNat" => match &*parts[0] {
+            Value::Float(f) => {
+                let x = f.0.floor();
+                Value::Nat(if x.is_finite() && x > 0.0 {
+                    BigUint::from(x as u64)
+                } else {
+                    BigUint::from(0u32)
+                })
+                .share()
+            }
+            _ => return err("floatToNat of something but a Float"),
+        },
         "PerfMode" => Value::Bool(false).share(), // (replaced in the import, which reads the host's environment)
-        other => return err(&format!("the primitive {} is not in the compiled runtime yet", other)),
+        other => {
+            return err(&format!(
+                "the primitive {} is not in the compiled runtime yet",
+                other
+            ));
+        }
     })
 }
-

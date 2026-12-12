@@ -243,6 +243,29 @@ pub fn call_prim_function<A: Active>(
                 Ok(Step {})
             }
         },
+        // (^report(92), the demand's #fraction) a Nat as a Float, and a Float's floor as a Nat (0 below zero)
+        NatToFloat => match &*args {
+            Value::Nat(n) => {
+                use num_traits::ToPrimitive;
+                *active.cont() =
+                    cont_value(Value::Float(n.to_f64().unwrap_or(f64::INFINITY).into()));
+                Ok(Step {})
+            }
+            _ => type_mismatch!(file!(), line!()),
+        },
+        FloatToNat => match &*args {
+            Value::Float(f) => {
+                let x = f.0.floor();
+                let n = if x.is_finite() && x > 0.0 {
+                    num_bigint::BigUint::from(x as u64)
+                } else {
+                    num_bigint::BigUint::from(0u32)
+                };
+                *active.cont() = cont_value(Value::Nat(n));
+                Ok(Step {})
+            }
+            _ => type_mismatch!(file!(), line!()),
+        },
         ReifyValue => {
             use crate::value::ToMotoko;
             *active.cont() = cont_value(args.to_motoko().map_err(Interruption::ValueError)?);

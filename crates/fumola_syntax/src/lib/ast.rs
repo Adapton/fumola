@@ -1063,6 +1063,8 @@ pub enum PrimFunction {
     AtSignVar(String),
     DebugPrint,
     NatToText,
+    NatToFloat,
+    FloatToNat,
     SymbolLevel,
     /// Arrays as the persistent vectors they are (im_rc): an element pushed or popped at the back, split at an index, sliced,
     /// two concatenated, each in O(log n); and sorted, by the order `<=` has (Fumola#117's chunked leaves; ^ticket(990)).
@@ -1115,6 +1117,8 @@ impl PrimFunction {
             "\"adaptonPoke\"" => AdaptonPoke,
             "\"print\"" => DebugPrint,
             "\"natToText\"" => NatToText,
+            "\"natToFloat\"" => NatToFloat,
+            "\"floatToNat\"" => FloatToNat,
             "\"symbolLevel\"" => SymbolLevel,
             "\"arrayPushBack\"" => ArrayPushBack,
             "\"arrayPopBack\"" => ArrayPopBack,

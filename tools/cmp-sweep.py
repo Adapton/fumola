@@ -22,14 +22,18 @@ sticky = f"  M.setStickyLevel({int(STICKY)});\n" if STICKY else ""
 # walk of the whole output anywhere (it would force every merge): the checks read the prefix tree, after the clocks.
 DEMAND = os.environ.get("DEMAND")
 OUT_TREE = f"M.chunkStreamTreeUpTo(force (force sorted_), {int(DEMAND)})" if DEMAND else "M.chunkStreamTree(force (force sorted_))"
-# (Matthew, 12-12: "use a chunk count ... or better still ---- chunk count fraction") FRAC=a/b: the demand is that fraction
-# of the input's chunks, counted in chunks (at least one), M.chunkStreamTreeUpToChunks; FRAC=1c one chunk; FRAC=all
-# every chunk. Replaces DEMAND (an element count, which made the tree's build re-walk the demanded prefix after each edit)
+# (Matthew, 12-12: "use a chunk count ... or better still ---- chunk count fraction"; "what if we use a symbolic encoding
+# of the demand?") FRAC names the demand, M.Demand: all, one, half, quarter, count:N (chunks), frac:F (of the input's
+# chunks); M.chunkStreamTreeDemand builds the tree over it, all with no count, the rest counted in chunks. Replaces
+# DEMAND (an element count, which made the tree's build re-walk the demanded prefix after each edit)
 FRAC = os.environ.get("FRAC")
 if FRAC:
-    num, den = (1, 0) if FRAC == "1c" else (1, 1) if FRAC == "all" else tuple(int(x) for x in FRAC.split("/"))
-    DEMAND_CHUNKS = "1" if den == 0 else "size" if FRAC == "all" else f"(if (chunks.size() * {num} / {den} >= 1) chunks.size() * {num} / {den} else 1)"
-    OUT_TREE = f"M.chunkStreamTreeUpToChunks(force (force sorted_), demandChunks)"
+    DEMAND_SYM = {"all": "#all", "one": "#one", "half": "#half", "quarter": "#quarter"}.get(FRAC) or (
+        "#count(" + FRAC.split(":")[1] + ")" if FRAC.startswith("count:") else
+        "#fraction(" + FRAC.split(":")[1] + ")" if FRAC.startswith("frac:") else None)
+    assert DEMAND_SYM, ("FRAC is all, one, half, quarter, count:N or frac:F", FRAC)
+    DEMAND_CHUNKS = f"(switch (M.demandChunks({DEMAND_SYM}, chunks.size())) {{ case (?m) m; case null 0 }})"
+    OUT_TREE = f"M.chunkStreamTreeDemand(force (force sorted_), {DEMAND_SYM}, chunks.size())"
     DEMAND = "1"  # (the checks below: a sorted prefix, equal to the plain sort's, at least one element)
 # (^ticket(1017), ^report(92); Matthew, 2026-12-12: "use reduceUp to find the min in the same levelTree that we are sorting")
 # MIN=1: the output is the least element, by M.reduceUp over the input's level tree of chunks (the tree the sort's

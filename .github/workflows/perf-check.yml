@@ -49,11 +49,11 @@ jobs:
             done; done
           }
           run "sort all" FRAC=all
-          run "sort one chunk" FRAC=1c
-          run "sort 1/4" FRAC=1/4
+          run "sort one chunk" FRAC=one
+          run "sort 1/4" FRAC=quarter
           run "sort d=500 (elements, the old demand)" DEMAND=500
           run "minimum" MIN=1
-          run "kept, sort 1/4" COMPOUND=1 FRAC=1/4
+          run "kept, sort 1/4" COMPOUND=1 FRAC=quarter
           run "kept, minimum" COMPOUND=1 MIN=1
           run "whole output" 
           # (^ticket(1020)) what the collection of unreached nodes does, edit by edit
@@ -65,7 +65,7 @@ jobs:
           RUST_MIN_STACK: "1073741824"
         run: |
           ulimit -s unlimited
-          for d in all 1c; do
+          for d in all one; do
             COMPOUND=1 FRAC=$d SIZES=bytes STICKY=11 SHAPE=balanced CMP=nat python3 tools/cmp-sweep.py inductive 2000 8 at:3,77,500,900,1200,1500,1700,1999 > sizes.fumola
             echo "== FRAC=$d, perf mode, interpreted"
             FUMOLA_PERF=1 FUMOLA_JIT=0 target/release/fumola-mixed --log-warn eval "$(cat sizes.fumola)" -i $(find fumola -name '*.fumola' | sort) 2>&1 | tail -2 | python3 tools/sizes-table.py
