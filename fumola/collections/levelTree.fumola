@@ -1154,6 +1154,41 @@ module {
       };
     }
   };
+  /// (^ticket(1017), ^report(92): varying demand) The sorted chunk stream as a level tree, as `chunkStreamTree` builds it, but
+  /// only up to its first `d` elements: whole cells, so the last cell in may carry the tree past `d`. A cell's `next` is
+  /// forced only while fewer than `d` elements are in, so the merges below make only the chunks this prefix needs. Its
+  /// nodes are named thunks too (names of their own, apart from the whole tree's): a caller that holds this tree in a
+  /// named thunk and forces it again after an edit re-demands the first `d` elements and no more.
+  public func chunkStreamTreeUpTo<X>(c : ChunkList<X>, d : Nat) : ?SeqTree_<[(X, Symbol)]> {
+    do ? {
+      let cell = c!;
+      let rem = if (cell.chunk.size() >= d) 0 else d - cell.chunk.size();
+      let (tree, _, _) = chunkTreeUpToRec(if (rem == 0) null else force(cell.next), outLeaf(cell.name, cell.chunk), null, rem);
+      tree
+    }
+  };
+  func chunkTreeUpToRec<X>(c : ChunkList<X>, left : SeqTree_<[(X, Symbol)]>, parentLevel : ?Nat, remaining : Nat)
+    : (SeqTree_<[(X, Symbol)]>, ChunkList<X>, Nat) {
+    switch c {
+      case null (left, null, remaining);
+      case (?cell) {
+        let symbol = cell.name;
+        let level = Prim.symbolLevel symbol;
+        if (levelLte(level, parentLevel)) {
+          let rightLeft = outLeaf(symbol, cell.chunk);
+          let rem1 = if (cell.chunk.size() >= remaining) 0 else remaining - cell.chunk.size();
+          let (right, next, rem2) = force (symbol-`prec1 := thunk {
+            chunkTreeUpToRec(if (rem1 == 0) null else force(cell.next), rightLeft, ?level, rem1)
+          });
+          let left2 = symbol-`pbinary := #binary {symbol; level; left; right};
+          force (symbol-`prec2 := thunk { chunkTreeUpToRec(next, left2, parentLevel, rem2) })
+        } else {
+          (left, c, remaining)
+        }
+      };
+    }
+  };
+
   /// The tree's elements, in order (for checking a run's output, after its clock stops).
   public func chunkTreeVals<X>(t : ?SeqTree_<[(X, Symbol)]>, acc : [X]) : [X] {
     switch t {

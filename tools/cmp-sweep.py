@@ -17,6 +17,11 @@ STICKY = os.environ.get("STICKY")
 SHAPE = os.environ.get("SHAPE", "tree")
 SORT = "M.balancedChunkSortBy_(head, k, le)" if SHAPE == "balanced" else "M.chunkTreeSortBy_(force tree_, k, le)"
 sticky = f"  M.setStickyLevel({int(STICKY)});\n" if STICKY else ""
+# (^ticket(1017), ^report(92)) DEMAND=d: the output is a level tree over the sorted stream's first d elements only
+# (M.chunkStreamTreeUpTo), held in the named thunk `OutTree; the first run and each repair end at that thunk forced. No
+# walk of the whole output anywhere (it would force every merge): the checks read the prefix tree, after the clocks.
+DEMAND = os.environ.get("DEMAND")
+OUT_TREE = f"M.chunkStreamTreeUpTo(force (force sorted_), {int(DEMAND)})" if DEMAND else "M.chunkStreamTree(force (force sorted_))"
 removals = "".join(f'  let out = out # " " # debug_show({p}) # ":" # one({p});\n' for p in positions)
 print(f'''import A "fumola/system/adapton";
 import M "fumola/collections/levelTree";
@@ -59,26 +64,28 @@ do {{
   let tree_ = `LevelTreeFromList := thunk {{ do within space `inputTree {{ M.fromList(@(head)) }} }};
   let sorted_ = `Sorted := thunk {{ do within space `mergeSort {{ {SORT} }} }};
   let output_ = `Output := thunk {{ M.chunkStreamVals(force (force sorted_), []) }};
-  let outTree_ = `OutTree := thunk {{ do within space `outputTree {{ M.chunkStreamTree(force (force sorted_)) }} }};
+  let outTree_ = `OutTree := thunk {{ do within space `outputTree {{ {OUT_TREE} }} }};
   let tree0 = force outTree_;
   let tb1 = clock();
-  let out0 = force output_;
-  let ok0 = out0.size() == size and sortedUnder(out0, 0) and plainSorted.size() == size and sortedUnder(plainSorted, 0);
-  // (STABLE=1) the output equal to the plain merge sort's, element for element: both stable, so ties in input order
   func sameAt(a : [{TY}], b : [{TY}], i : Nat) : Bool {{ if (i >= a.size()) true else if (a[i] == b[i]) sameAt(a, b, i + 1) else false }};
+  let out0 = {"M.chunkTreeVals(tree0, [])" if DEMAND else "force output_"};
+  let want0 = {f"(if ({int(DEMAND)} < size) {int(DEMAND)} else size)" if DEMAND else "size"};
+  let ok0 = {"out0.size() >= want0" if DEMAND else "out0.size() == size"} and sortedUnder(out0, 0) and plainSorted.size() == size and sortedUnder(plainSorted, 0)
+    {"and sameAt(out0, plainSorted, 0)" if DEMAND else ""};
+  // (STABLE=1) the output equal to the plain merge sort's, element for element: both stable, so ties in input order
   let built = A.Native.size(A.Native.nodeValsNow());
-  let cellsOut = M.chunkStreamCells(force (force sorted_), 0);
-  func check(got : [{TY}]) : Text {{ if (got.size() + 1 == size and sortedUnder(got, 0)) "" else "WRONG" }};
+  let cellsOut = {"0" if DEMAND else "M.chunkStreamCells(force (force sorted_), 0)"};
+  func check(got : [{TY}]) : Text {{ if ({"got.size() >= (if (want0 < size - 1) want0 else size - 1)" if DEMAND else "got.size() + 1 == size"} and sortedUnder(got, 0)) "" else "WRONG" }};
   let one = func(p : Nat) : Text {{
     let s = M.stickySymbol(raw[p].0);
     A.scratch(thunk {{
       let m0 = count(`forceBeginCacheMiss); let r0 = count(`reevaluations); let e0 = peekN(`chunkElements); let g0 = peekN(`chunkMerged);
       let t0 = clock();
       M.chunkRemove(head, s);
-      let _ = force outTree_;
+      let treeNow = force outTree_;
       let tr = clock();
-      let got = force output_;
-      let t1 = clock();
+      let got = {"M.chunkTreeVals(treeNow, [])" if DEMAND else "force output_"};
+      let t1 = {"tr" if DEMAND else "clock()"};
       debug_show((t1 - t0, count(`forceBeginCacheMiss) - m0, count(`reevaluations) - r0, peekN(`chunkElements) - e0, peekN(`chunkMerged) - g0, tr - t0))
         # check(got)
     }})

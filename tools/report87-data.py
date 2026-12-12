@@ -57,7 +57,7 @@ for spec in sys.argv[2:]:
         for rnd in range(ROUNDS):
             for mode, jit in modes:
                 x = run(prog, jit)
-                print(json.dumps({"n": size, "K": k, "mode": mode, "round": rnd, **({"cmp": CMP} if CMP else {}), **({"shape": os.environ["SHAPE"]} if os.environ.get("SHAPE") else {}), **x}), flush=True)
+                print(json.dumps({"n": size, "K": k, "mode": mode, "round": rnd, **({"cmp": CMP} if CMP else {}), **({"shape": os.environ["SHAPE"]} if os.environ.get("SHAPE") else {}), **({"demand": int(os.environ["DEMAND"])} if os.environ.get("DEMAND") else {}), **x}), flush=True)
 
 # ---- Rust's sorts, at every size, in this job
 RW, RP = os.environ.get("RUST_WASM"), os.environ.get("RUST_PROBE")
