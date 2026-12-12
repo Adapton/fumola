@@ -233,6 +233,7 @@ do {{
       lazyMerge(lazyRun(cs, start, best), 0, lazyRun(cs, start + best, n - best), 0, [])
     }}
   }};
+  func chunkValsP(c : [({TY}, Symbol)], i : Nat, acc : [{TY}]) : [{TY}] {{ if (i >= c.size()) acc else chunkValsP(c, i + 1, prim "arrayPushBack" (acc, c[i].0)) }};
   func lazyTake(c : ?LazyCell, first : Bool, one : Bool, bound : ?Nat, acc : [{TY}]) : [{TY}] {{
     switch c {{
       case null acc;
@@ -242,7 +243,6 @@ do {{
       }};
     }}
   }};
-  func chunkValsP(c : [({TY}, Symbol)], i : Nat, acc : [{TY}]) : [{TY}] {{ if (i >= c.size()) acc else chunkValsP(c, i + 1, prim "arrayPushBack" (acc, c[i].0)) }};
   {LAZY_RUN}
   let tp0 = clock();
   let plainSorted = plainSort(rawVals);
