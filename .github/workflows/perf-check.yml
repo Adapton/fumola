@@ -66,7 +66,8 @@ jobs:
         run: |
           ulimit -s unlimited
           for d in all one; do
-            COMPOUND=1 FRAC=$d SIZES=bytes STICKY=11 SHAPE=balanced CMP=nat python3 tools/cmp-sweep.py inductive 2000 8 at:3,77,500,900,1200,1500,1700,1999 > sizes.fumola
+            COMPOUND=1 FRAC=$d SIZES=1 STICKY=11 SHAPE=balanced CMP=nat python3 tools/cmp-sweep.py inductive 2000 8 at:3,77,500,900,1200,1500,1700,1999 > sizes.fumola
             echo "== FRAC=$d, perf mode, interpreted"
-            FUMOLA_PERF=1 FUMOLA_JIT=0 target/release/fumola-mixed --log-warn eval "$(cat sizes.fumola)" -i $(find fumola -name '*.fumola' | sort) 2>&1 | tail -2 | python3 tools/sizes-table.py
+            # (entries only: JSON bytes of a thunk's body write its closure's environment, whole modules, and ran past an hour)
+            FUMOLA_PERF=1 FUMOLA_JIT=0 timeout 900 target/release/fumola-mixed --log-warn eval "$(cat sizes.fumola)" -i $(find fumola -name '*.fumola' | sort) 2>&1 | tail -2 | python3 tools/sizes-table.py
           done

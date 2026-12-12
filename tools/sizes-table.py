@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """(^ticket(1020)) Reads a kept-removals run printed with SIZES=bytes (cmp-sweep.py) and prints, for each component of
-the Core and the graph, its entries and JSON bytes after the first kept removal and after the last, and the growth per
+the Core and the graph, its entries (and with SIZES=bytes its JSON bytes) after the first kept removal and after the last, and the growth per
 removal between them. Components that do not change are listed last."""
 import re, sys
 text = sys.stdin.read()
