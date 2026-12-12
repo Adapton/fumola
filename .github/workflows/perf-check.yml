@@ -1,0 +1,58 @@
+name: Fumola's performance mode, checked
+
+# ^ticket(1019): every bench mode of report 92 under FUMOLA_PERF=1 (no history, no double-use check, no counting, a new
+# meta-time shadowing the older versions), interpreted and compiled, at 2,000 elements: each output checked as the bench
+# checks it (sorted, its demanded prefix, the minimum equal to the plain scan's); any WRONG, crash or internal error fails.
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "exp/1017-*" ]
+    paths:
+      - "crates/**"
+      - "fumola/**"
+      - ".github/workflows/perf-check.yml"
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install latest nightly
+        uses: actions-rs/toolchain@v1
+        with:
+          toolchain: nightly
+          override: true
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: jit-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: jit-${{ runner.os }}-
+      - name: Build
+        run: cargo build --release -p fumola_jit --features run --bin fumola-mixed
+      - name: Every mode, with and without the performance mode
+        env:
+          RUST_MIN_STACK: "1073741824"
+        run: |
+          ulimit -s unlimited
+          fail=0
+          run() { # name, env..., generator args
+            local name=$1; shift
+            env "$@" STICKY=11 SHAPE=balanced CMP=nat python3 tools/cmp-sweep.py inductive 2000 8 at:3,77,500,1500,1999 > prog.fumola
+            for perf in 0 1; do for j in 0 1; do
+              out=$(FUMOLA_PERF=$perf FUMOLA_JIT=$j target/release/fumola-mixed --log-warn eval "$(cat prog.fumola)" -i $(find fumola -name '*.fumola' | sort) 2>&1 | tail -3)
+              line=$(echo "$out" | grep -o '"[^"]*chunks [0-9].*"' | head -1)
+              if [ -z "$line" ] || echo "$out" | grep -q "WRONG\|Internal\|panicked\|Error"; then echo "FAIL $name perf=$perf jit=$j: $(echo "$out" | tail -c 600)"; fail=1; else echo "ok   $name perf=$perf jit=$j: $(echo "$line" | cut -c1-160)"; fi
+            done; done
+          }
+          run "sort d=all" DEMAND=2000
+          run "sort d=1" DEMAND=1
+          run "sort d=500" DEMAND=500
+          run "minimum" MIN=1
+          run "kept, sort d=500" COMPOUND=1 DEMAND=500
+          run "kept, minimum" COMPOUND=1 MIN=1
+          run "whole output" 
+          exit $fail
