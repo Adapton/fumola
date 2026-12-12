@@ -202,6 +202,10 @@ pub struct GraphicalState {
     // Imposes at worst O(1) logging overhead to any operation.
     // Eventually, offer a flag to toggle it off, for maximum performance.
     pub history: History,
+    /// (^ticket(1020), the performance mode) nodes that lost a reader during the change propagation under way: checked
+    /// once it is complete, and those that no edge reaches any more removed (`collect_unreached`)
+    #[serde(default)]
+    pub unreached: Vector<NodeId>,
 }
 
 // PartialEq, Eq and Hash so that a history can be a `Value::AdaptonHistory` -- a value form
@@ -730,6 +734,54 @@ impl GraphicalState {
         }
     }
 
+    /// (^ticket(1020); Matthew, 2026-12-12: "do we have a way to remove cached items with ref count of zero?"; "we should
+    /// defer that removal step to after a complete change propagation") In the performance mode, once a change
+    /// propagation is complete (nothing on the stack), each node that lost a reader during it, and that no edge reaches
+    /// any more -- no thunk reads, forces or allocates it -- is removed with every version of it, and its own outgoing
+    /// edges with it, which may leave more nodes unreached, removed in turn.
+    fn collect_unreached(&mut self) {
+        if !crate::vm_prim::perf_mode() || !self.stack.is_empty() || self.unreached.is_empty() {
+            return;
+        }
+        let mut work: Vec<NodeId> = self.unreached.iter().cloned().collect();
+        self.unreached = Vector::new();
+        while let Some(id) = work.pop() {
+            let key = (id.0.clone(), id.1.clone());
+            let read = self
+                .edges_by_target
+                .get(&key)
+                .map_or(false, |ids| !ids.is_empty());
+            if read || id == self.current_node {
+                continue;
+            }
+            let by_time = match self.space_time.get(&id.0) {
+                Some(by_time) => by_time.clone(),
+                None => continue,
+            };
+            let versions = match by_time.get(&id.1) {
+                Some(v) => v.clone(),
+                None => continue,
+            };
+            for (_, node) in versions.iter() {
+                if let Node::Thunk(t) = node {
+                    for edge_id in t.trace.iter() {
+                        if let Some(e) = self.edges.get(edge_id) {
+                            work.push(e.target.clone());
+                        }
+                        self.remove_edge(edge_id);
+                    }
+                }
+            }
+            let rest = by_time.without(&id.1);
+            self.space_time = if rest.is_empty() {
+                self.space_time.without(&id.0)
+            } else {
+                self.space_time.update(id.0.clone(), rest)
+            };
+            self.edges_by_target.remove(&key);
+        }
+    }
+
     /// Take an edge out of the live graph -- `edges` and the readers index -- leaving it in
     /// the history, with a `RemoveEdge` event to say when it left.
     fn remove_edge(&mut self, edge_id: &EdgeId) {
@@ -978,6 +1030,7 @@ impl CacheState for GraphicalState {
             time: Time::Now,
             current_node: Self::root_node(),
             history: History::new(),
+            unreached: Vector::new(),
         }
     }
 
@@ -1194,6 +1247,7 @@ impl CacheState for GraphicalState {
             // `force_end` is reached only from the force this pops.
             _ => return Err(Error::UnreachableForceEnd),
         };
+        self.collect_unreached();
         Ok(())
     }
 
@@ -1270,6 +1324,7 @@ impl CacheState for GraphicalState {
             self.pop_stack()?;
             self.extend_history_with_event(Event::RepairEnd(rf.node_id, RepairOutcome::Aligned));
             self.extend_history_with_event(Event::ForceEnd(rf.demand_edge));
+            self.collect_unreached();
             return Ok(RepairStep::Aligned(meta, value));
         }
         let (space, body) = match self.node_by_id(&rf.node_id) {
@@ -1278,6 +1333,11 @@ impl CacheState for GraphicalState {
         };
         self.pop_stack()?;
         for edge_id in rf.trace.iter() {
+            if crate::vm_prim::perf_mode() {
+                if let Some(e) = self.edges.get(edge_id) {
+                    self.unreached.push_back(e.target.clone());
+                }
+            }
             self.remove_edge(edge_id); // del-edges-out; Algorithm 1 line 13
         }
         self.meta_time.incr();
