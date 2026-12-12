@@ -1103,7 +1103,9 @@ impl GraphicalState {
                     // contents than the name now holds is misaligned, its source having returned a handle to a name
                     // another thunk has since allocated otherwise. Repair checks it by consistent-action. Without this,
                     // report 92's sort lost elements after kept, queried removals (n 300, K 3; n 3000, K 4, #all).
-                    Action::Put(allocated) => !forces_only && allocated != new_value,
+                    // (only a thunk's allocation: the top level caches nothing, so an editor's own allocation edges need
+                    // no re-check)
+                    Action::Put(allocated) => !forces_only && allocated != new_value && edge.source != Self::root_node(),
                     Action::Get(seen) => !forces_only && seen != new_value, // misaligned(Space, v)
                     Action::Force(..) | Action::ForceBegin(_) => true, // both patterns match a force
                 };
