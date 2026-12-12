@@ -1,0 +1,34 @@
+// (^ticket(1004), M2) A chunked merge sort on the graph, written to be compiled: each chunk an array in a named cell;
+// over the chunks a balanced tree of named thunks, a leaf sorting its chunk (native), a node merging its children's
+// sorted arrays (in Fumola). An edit writes one chunk's cell (a removal), and forcing the root repairs the path above
+// it. The answer: (elements before, after, sorted after, microseconds to build, microseconds to repair).
+func mergeInto(l : [Nat], r : [Nat], i : Nat, j : Nat, acc : [Nat]) : [Nat] {
+  if (i >= l.size()) prim "arrayConcat" (acc, prim "arraySlice" (r, j, r.size()))
+  else if (j >= r.size()) prim "arrayConcat" (acc, prim "arraySlice" (l, i, l.size()))
+  else if (l[i] <= r[j]) mergeInto(l, r, i + 1, j, prim "arrayPushBack" (acc, l[i]))
+  else mergeInto(l, r, i, j + 1, prim "arrayPushBack" (acc, r[j]))
+};
+func chunkOf(c : Nat, size : Nat, i : Nat, acc : [Nat]) : [Nat] {
+  if (i == size) acc else chunkOf(c, size, i + 1, prim "arrayPushBack" (acc, ((c * size + i) * 7919) % 100003))
+};
+func cells(c : Nat, chunks : Nat, size : Nat) : () {
+  if (c == chunks) () else { let _ = `chunk(c) := chunkOf(c, size, 0, []); cells(c + 1, chunks, size) }
+};
+func sorted(lo : Nat, hi : Nat) : [Nat] {
+  force(`sorted(lo)(hi) := thunk {
+    if (hi - lo == 1) prim "arraySort" (@(`chunk(lo)))
+    else { let mid = (lo + hi) / 2; mergeInto(sorted(lo, mid), sorted(mid, hi), 0, 0, []) }
+  })
+};
+func sortedOk(a : [Nat], i : Nat) : Bool {
+  if (i + 1 >= a.size()) true else if (a[i] <= a[i + 1]) sortedOk(a, i + 1) else false
+};
+let chunks = CHUNKS; let size = SIZE;
+let t0 = prim "clockMicros" ();
+let _ = cells(0, chunks, size);
+let first = sorted(0, chunks);
+let t1 = prim "clockMicros" ();
+let _ = `chunk(EDIT) := prim "arraySlice" (chunkOf(EDIT, size, 0, []), 1, size);
+let second = sorted(0, chunks);
+let t2 = prim "clockMicros" ();
+(first.size(), second.size(), sortedOk(second, 0), t1 - t0, t2 - t1)

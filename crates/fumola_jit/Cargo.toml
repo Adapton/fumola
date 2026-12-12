@@ -1,0 +1,36 @@
+[package]
+name = "fumola_jit"
+version = "0.1.0"
+edition = "2021"
+description = "Fumola compiled to Wasm (^ticket(1004)); see docs/wasm-compiler.md"
+license = "Apache-2.0"
+
+[features]
+default = []
+# runs the compiled modules (wasmtime, Cranelift): heavy to build, so off by default; CI turns it on
+run = ["dep:wasmtime"]
+
+[dependencies]
+fumola_syntax = { path = "../fumola_syntax" }
+fumola = { path = "../fumola", default-features = false }
+fumola_semantics = { path = "../fumola_semantics" }
+im-rc = { version = "15.1.0", features = ["serde"] }
+num-bigint = { version = "0.4.3", features = ["serde"] }
+num-traits = "0.2.15"
+anyhow = "1"
+wasmtime = { version = "25.0.3", optional = true }
+
+
+# `fumola-mixed --log-warn eval <program> -i <module files...>`: the bench's command line (tools/chunk-time-table.py,
+# via FUMOLA=...), with the compiler installed unless FUMOLA_JIT=0
+[[bin]]
+name = "fumola-mixed"
+path = "src/bin/fumola-mixed.rs"
+required-features = ["run"]
+
+# ^ticket(1005), the linking probe: the runtime's value operations called from Wasm as host imports (today) against the
+# same operations compiled to Wasm (crates/fumola_rt_probe) and called Wasm to Wasm
+[[bin]]
+name = "fumola-link-probe"
+path = "src/bin/fumola-link-probe.rs"
+required-features = ["run"]
