@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arm: ["12 all", "12 one", "12 min", "4 all"]
+        arm: ["8 one", "8 frac:0.25", "8 all", "12 all", "8 min", "4 all"]
     steps:
       - uses: actions/checkout@v4
       - name: Install latest nightly
