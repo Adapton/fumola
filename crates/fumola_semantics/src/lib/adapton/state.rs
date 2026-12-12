@@ -158,6 +158,13 @@ pub trait CacheState {
 }
 
 impl State {
+    /// (^ticket(1020)) each component of the graph, its entries and (when asked) its bytes as JSON
+    pub fn component_sizes(&self, bytes: bool) -> Vec<(String, usize, usize)> {
+        match &self.inner {
+            InnerState::Graphical(g) => g.component_sizes(bytes),
+            InnerState::Simple(_) => vec![],
+        }
+    }
     /// Which strategy this instance is running.
     ///
     /// Not stored: the inner state IS one or the other, so asking which

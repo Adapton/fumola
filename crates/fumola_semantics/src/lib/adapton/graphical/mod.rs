@@ -808,6 +808,74 @@ impl GraphicalState {
         }
     }
 
+    /// (^ticket(1020); Matthew, 2026-12-12: "measure each component of the Fumola Core state. And each component of the
+    /// DCG. We can measure this, rather than keep counts.") each component of the graph: its entries, and its size as
+    /// serialized JSON when `bytes` is asked (shared values are written once per place they appear, so this is an
+    /// upper bound on what they hold, and a measure of where they are reached from)
+    pub fn component_sizes(&self, bytes: bool) -> Vec<(String, usize, usize)> {
+        let b = |x: &dyn erased_size::Ser| if bytes { x.json_len_dyn() } else { 0 };
+        let mut versions = 0usize;
+        let mut node_slots = 0usize;
+        let (mut thunks, mut cells, mut trace_edges, mut results) = (0usize, 0usize, 0usize, 0usize);
+        let (mut thunk_bytes, mut cell_bytes, mut result_bytes, mut body_bytes) = (0usize, 0usize, 0usize, 0usize);
+        for (_, by_time) in self.space_time.iter() {
+            node_slots += by_time.len();
+            for (_, by_meta) in by_time.iter() {
+                versions += by_meta.len();
+                for (_, node) in by_meta.iter() {
+                    match node {
+                        Node::Thunk(t) => {
+                            thunks += 1;
+                            trace_edges += t.trace.len();
+                            if bytes {
+                                thunk_bytes += erased_size::json_len(node);
+                                body_bytes += erased_size::json_len(&t.body);
+                            }
+                            if let Some(r) = &t.result {
+                                results += 1;
+                                if bytes {
+                                    result_bytes += erased_size::json_len(r);
+                                }
+                            }
+                        }
+                        Node::NonThunk(v) => {
+                            cells += 1;
+                            if bytes {
+                                cell_bytes += erased_size::json_len(v);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let delayed: usize = self.time_space.iter().map(|(_, m)| m.len()).sum();
+        let readers: usize = self.edges_by_target.iter().map(|(_, ids)| ids.len()).sum();
+        let empty_readers = self.edges_by_target.iter().filter(|(_, ids)| ids.is_empty()).count();
+        let frame_trace: usize = self.stack.iter().map(|f| f.trace.len()).sum();
+        vec![
+            ("dcg.spaces".into(), self.space_time.len(), 0),
+            ("dcg.nodeSlots".into(), node_slots, 0),
+            ("dcg.versions".into(), versions, b(&self.space_time)),
+            ("dcg.thunkNodes".into(), thunks, thunk_bytes),
+            ("dcg.thunkBodies".into(), thunks, body_bytes),
+            ("dcg.thunkResults".into(), results, result_bytes),
+            ("dcg.thunkTraceEdges".into(), trace_edges, 0),
+            ("dcg.cellNodes".into(), cells, cell_bytes),
+            ("dcg.delayed".into(), delayed, b(&self.time_space)),
+            ("dcg.edges".into(), self.edges.len(), b(&self.edges)),
+            ("dcg.readersKeys".into(), self.edges_by_target.len(), b(&self.edges_by_target)),
+            ("dcg.readersEdges".into(), readers, 0),
+            ("dcg.readersEmptyKeys".into(), empty_readers, 0),
+            ("dcg.stackFrames".into(), self.stack.len(), b(&self.stack)),
+            ("dcg.stackFrameTraces".into(), frame_trace, 0),
+            ("dcg.trace".into(), self.trace.len(), b(&self.trace)),
+            ("dcg.unreached".into(), self.unreached.len(), 0),
+            ("dcg.history.events".into(), self.history.events.len(), b(&self.history.events)),
+            ("dcg.history.nodes".into(), self.history.nodes.len(), b(&self.history.nodes)),
+            ("dcg.history.edges".into(), self.history.edges.len(), b(&self.history.edges)),
+        ]
+    }
+
     /// Take an edge out of the live graph -- `edges` and the readers index -- leaving it in
     /// the history, with a `RemoveEdge` event to say when it left.
     fn remove_edge(&mut self, edge_id: &EdgeId) {
@@ -1477,5 +1545,32 @@ impl CacheState for GraphicalState {
     fn history(&self) -> Res<History> {
         // Three `im_rc::Vector` clones: reference bumps, whatever the history holds.
         Ok(self.history.clone())
+    }
+}
+
+/// (^ticket(1020)) the length of a value's JSON, written to a counter, not a buffer
+pub mod erased_size {
+    pub trait Ser {
+        fn json_len_dyn(&self) -> usize;
+    }
+    impl<T: serde::Serialize> Ser for T {
+        fn json_len_dyn(&self) -> usize {
+            json_len(self)
+        }
+    }
+    struct Count(usize);
+    impl std::io::Write for Count {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 += buf.len();
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    pub fn json_len<T: serde::Serialize + ?Sized>(x: &T) -> usize {
+        let mut c = Count(0);
+        let _ = serde_json::to_writer(&mut c, x);
+        c.0
     }
 }

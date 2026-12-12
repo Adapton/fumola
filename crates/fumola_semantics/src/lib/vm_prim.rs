@@ -91,6 +91,42 @@ pub fn call_prim_function<A: Active>(
             *active.cont() = Cont::Value_(Value::Nat(rss_kb().into()).into());
             Ok(Step {})
         }
+        // (^ticket(1020)) each component of the Core state and of the graph: [(name, entries, bytes)]; the argument says
+        // whether to measure bytes (each component written as JSON to a counter), else 0
+        CoreSizes => {
+            let bytes = matches!(&*args, Value::Bool(true));
+            let jl = crate::adapton::graphical::erased_size::json_len;
+            let mut rows: Vec<(String, usize, usize)> = vec![];
+            let (cells, iters) = active.store().sizes();
+            let store_b = if bytes { jl(&*active.store()) } else { 0 };
+            rows.push(("core.store".into(), cells, store_b));
+            rows.push(("core.store.arrayIters".into(), iters, 0));
+            let env_n = active.env().len();
+            let env_b = if bytes { jl(&*active.env()) } else { 0 };
+            rows.push(("core.env".into(), env_n, env_b));
+            let st_n = active.stack().len();
+            let st_b = if bytes { jl(&*active.stack()) } else { 0 };
+            rows.push(("core.stack".into(), st_n, st_b));
+            let dp_n = active.debug_print_out().len();
+            let dp_b = if bytes { jl(&*active.debug_print_out()) } else { 0 };
+            rows.push(("core.debugPrintOut".into(), dp_n, dp_b));
+            let mf_n = active.module_files().len();
+            rows.push(("core.moduleFiles".into(), mf_n, 0));
+            rows.extend(active.adapton().component_sizes(bytes));
+            let out: crate::arr::Arr = rows
+                .into_iter()
+                .map(|(n, e, b)| {
+                    Value::Tuple(crate::tup![
+                        Value::Text(n.into()).share(),
+                        Value::Nat(e.into()).share(),
+                        Value::Nat(b.into()).share()
+                    ])
+                    .share()
+                })
+                .collect();
+            *active.cont() = Cont::Value_(Value::Array(fumola_syntax::ast::Mut::Const, out).into());
+            Ok(Step {})
+        }
         ClockMicros => {
             crate::vm_jit::clock_tick();
             *active.cont() = Cont::Value_(Value::Nat(clock_micros().into()).into());

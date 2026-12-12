@@ -30,6 +30,10 @@ OUT_TREE = f"M.chunkStreamTreeUpTo(force (force sorted_), {int(DEMAND)})" if DEM
 MIN = bool(os.environ.get("MIN"))
 if MIN: OUT_TREE = "M.reduceUp(@((force tree_)!), null, chunkMin, minOf2)"
 COMPOUND = bool(os.environ.get("COMPOUND"))
+# (SIZES=1 or SIZES=bytes, ^ticket(1020)) after each kept removal, each component of the Core and the graph (prim
+# "coreSizes": name, entries, and with SIZES=bytes its JSON bytes); interpreted only
+SIZES = os.environ.get("SIZES")
+SIZES_TAIL = (' # " sizes " # debug_show(prim "coreSizes" (' + ("true" if SIZES == "bytes" else "false") + '))') if SIZES else ""
 removals = "".join(f'  let out = out # " " # debug_show({p}) # ":" # {"kept" if COMPOUND else "one"}({p});\n' for p in positions)
 # (COMPOUND=1 ARM=plain, ^report(92)'s memory) the plain arm: the same input and removals, each kept; after each, the
 # whole input sorted again by the plain merge sort, its result kept as a live program would show it; the time and the
@@ -208,7 +212,7 @@ do {{
     M.chunkRemove(head, s);
     let _ = force outTree_;
     let tr = clock();
-    debug_show((tr - t0, A.Native.size(A.Native.nodeValsNow()), prim "rssKb" ()))
+    debug_show((tr - t0, A.Native.size(A.Native.nodeValsNow()), prim "rssKb" ())){SIZES_TAIL}
   }};
   let shape = M.treeShape(force tree_);
   let stableNote = {'"stable " # (if (out0.size() == plainSorted.size() and sameAt(out0, plainSorted, 0)) "yes " else "NO ") #' if os.environ.get("STABLE") else '""  #'} "";

@@ -410,6 +410,10 @@ pub struct Store {
     array_iter_positions: HashMap<LocalPointer, usize>,
 }
 impl Store {
+    /// (^ticket(1020)) cells allocated in the store, and array iterator positions
+    pub fn sizes(&self) -> (usize, usize) {
+        (self.map.len(), self.array_iter_positions.len())
+    }
     pub fn new(owner: ScheduleChoice) -> Self {
         Store {
             owner,

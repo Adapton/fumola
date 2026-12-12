@@ -328,6 +328,7 @@ impl ToDoc for PrimFunction {
             PrimFunction::ArraySort => str("\"arraySort\""),
             PrimFunction::ClockMicros => str("\"clockMicros\""),
             PrimFunction::RssKb => str("\"rssKb\""),
+            PrimFunction::CoreSizes => str("\"coreSizes\""),
             PrimFunction::PerfMode => str("\"perfMode\""),
             PrimFunction::IntoSymbol => str("\"intoSymbol\""),
             PrimFunction::WriteFile => str("\"writeFile\""),
