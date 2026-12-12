@@ -23,15 +23,15 @@ sticky = f"  M.setStickyLevel({int(STICKY)});\n" if STICKY else ""
 DEMAND = os.environ.get("DEMAND")
 OUT_TREE = f"M.chunkStreamTreeUpTo(force (force sorted_), {int(DEMAND)})" if DEMAND else "M.chunkStreamTree(force (force sorted_))"
 # (Matthew, 12-12: "use a chunk count ... or better still ---- chunk count fraction"; "what if we use a symbolic encoding
-# of the demand?") FRAC names the demand, M.Demand: all, one, half, quarter, count:N (chunks), frac:F (of the input's
+# of the demand?") FRAC names the demand, M.Demand: all, one, count:N (chunks), frac:F (of the input's
 # chunks); M.chunkStreamTreeDemand builds the tree over it, all with no count, the rest counted in chunks. Replaces
 # DEMAND (an element count, which made the tree's build re-walk the demanded prefix after each edit)
 FRAC = os.environ.get("FRAC")
 if FRAC:
-    DEMAND_SYM = {"all": "#all", "one": "#one", "half": "#half", "quarter": "#quarter"}.get(FRAC) or (
+    DEMAND_SYM = {"all": "#all", "one": "#one"}.get(FRAC) or (
         "#count(" + FRAC.split(":")[1] + ")" if FRAC.startswith("count:") else
         "#fraction(" + FRAC.split(":")[1] + ")" if FRAC.startswith("frac:") else None)
-    assert DEMAND_SYM, ("FRAC is all, one, half, quarter, count:N or frac:F", FRAC)
+    assert DEMAND_SYM, ("FRAC is all, one, count:N or frac:F", FRAC)
     DEMAND_CHUNKS = f"(switch (M.demandChunks({DEMAND_SYM}, chunks.size())) {{ case (?m) m; case null 0 }})"
     OUT_TREE = f"M.chunkStreamTreeDemand(force (force sorted_), {DEMAND_SYM}, chunks.size())"
     DEMAND = "1"  # (the checks below: a sorted prefix, equal to the plain sort's, at least one element)

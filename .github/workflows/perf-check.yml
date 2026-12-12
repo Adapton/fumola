@@ -50,10 +50,10 @@ jobs:
           }
           run "sort all" FRAC=all
           run "sort one chunk" FRAC=one
-          run "sort 1/4" FRAC=quarter
+          run "sort fraction 0.25" FRAC=frac:0.25
           run "sort d=500 (elements, the old demand)" DEMAND=500
           run "minimum" MIN=1
-          run "kept, sort 1/4" COMPOUND=1 FRAC=quarter
+          run "kept, sort fraction 0.25" COMPOUND=1 FRAC=frac:0.25
           run "kept, minimum" COMPOUND=1 MIN=1
           run "whole output" 
           # (^ticket(1020)) what the collection of unreached nodes does, edit by edit

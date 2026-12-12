@@ -1194,10 +1194,11 @@ module {
   /// elements: a removal changes one chunk's size, which shifted the element count every later step carried (so each
   /// later step missed its memo and ran again, a walk of the whole demanded prefix); the chunk count before a step
   /// changes only where chunks are cut or joined, so each step's memo key holds, and only the steps near the change run
-  /// (^report(92); Matthew, 2026-12-12: "what if we use a symbolic encoding of the demand?") how much of the sorted
-  /// output a program asks for, said as what it means, not as a count of elements: all of it; the first chunk; a half or
-  /// a quarter; a number of chunks; a fraction of the chunks
-  public type Demand = { #all; #half; #quarter; #count : Nat; #fraction : Float; #one };
+  /// (^report(92); Matthew, 2026-12-12: "what if we use a symbolic encoding of the demand?"; then "Maybe we should just
+  /// have: #one #all #fraction #count") how much of the sorted output a program asks for, said as what it means, not as a
+  /// count of elements: the first chunk; all of it; a fraction of the chunks; a number of chunks. Each but #all becomes one
+  /// chunk count at the top, and the tree's build carries only the chunks it still needs
+  public type Demand = { #one; #all; #fraction : Float; #count : Nat };
 
   /// The chunks a demand asks for, of `total`; null for all, which needs no count
   public func demandChunks(d : Demand, total : Nat) : ?Nat {
@@ -1205,8 +1206,6 @@ module {
     switch d {
       case (#all) null;
       case (#one) ?1;
-      case (#half) ?atLeastOne(total / 2);
-      case (#quarter) ?atLeastOne(total / 4);
       case (#count(n)) ?atLeastOne(n);
       case (#fraction(f)) ?atLeastOne(prim "floatToNat" (f * prim "natToFloat" total));
     }
