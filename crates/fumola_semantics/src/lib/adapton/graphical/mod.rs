@@ -206,6 +206,10 @@ pub struct GraphicalState {
     /// once it is complete, and those that no edge reaches any more removed (`collect_unreached`)
     #[serde(default)]
     pub unreached: Vector<NodeId>,
+    /// (^ticket(1020)) the stack depth at which the force that began the change propagation under way began: when a
+    /// force or a repair finishes with the stack back at this depth, the propagation is complete
+    #[serde(default)]
+    pub propagation_depth: Option<usize>,
 }
 
 // PartialEq, Eq and Hash so that a history can be a `Value::AdaptonHistory` -- a value form
@@ -744,12 +748,18 @@ impl GraphicalState {
         let log = std::env::var("FUMOLA_GC_LOG").map(|v| v == "1").unwrap_or(false);
         if log && crate::vm_prim::perf_mode() {
             eprintln!(
-                "gc: call, stack {}, candidates {}",
+                "gc: call, stack {}, propagation began at {:?}, candidates {}",
                 self.stack.len(),
+                self.propagation_depth,
                 self.unreached.len()
             );
         }
-        if !crate::vm_prim::perf_mode() || !self.stack.is_empty() || self.unreached.is_empty() {
+        // the propagation is complete when the force that began it has finished: the stack back at its depth
+        if self.propagation_depth != Some(self.stack.len()) {
+            return;
+        }
+        self.propagation_depth = None;
+        if !crate::vm_prim::perf_mode() || self.unreached.is_empty() {
             return;
         }
         let (mut checked, mut removed, mut still_read) = (0usize, 0usize, 0usize);
@@ -1047,6 +1057,7 @@ impl CacheState for GraphicalState {
             current_node: Self::root_node(),
             history: History::new(),
             unreached: Vector::new(),
+            propagation_depth: None,
         }
     }
 
@@ -1160,8 +1171,8 @@ impl CacheState for GraphicalState {
         // (^ticket(1020)) the outermost force begins only once the change propagation before it is complete: the
         // nodes that propagation left unreached are collected here (the end of a repair can leave frames on the stack,
         // so the collection at its end found none; FUMOLA_GC_LOG showed candidates at every depth but 0)
-        if self.stack.is_empty() {
-            self.collect_unreached();
+        if self.propagation_depth.is_none() {
+            self.propagation_depth = Some(self.stack.len());
         }
         self.meta_time.incr();
         let (node_id, node) = {
@@ -1208,6 +1219,7 @@ impl CacheState for GraphicalState {
                 if !signaled {
                     counts.force_begin_cache_hit += 1;
                     self.extend_history_with_event(Event::ForceEnd(edge_id));
+                    self.collect_unreached();
                     Ok(ForceBeginResult::CacheHit(cache_meta, cache_value))
                 } else {
                     counts.repairs += 1;
