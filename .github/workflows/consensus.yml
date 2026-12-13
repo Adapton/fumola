@@ -1,0 +1,51 @@
+name: Consensus
+# ---- consensus: this implementation against the agreed history of Fumola, adapton-rs and adapton-ml
+# (Adapton/adapton-consensus, WORKFLOW.md). No implementation of Adapton is canonical: the standard is the history
+# all three agreed on, kept in adapton-consensus (standard/). This job runs that repository's experiments with this
+# pull request's code, through its driver for this language, and fails if the history differs from the standard, up
+# to how values and thunk bodies print, or if an output is wrong.
+# - Situation 1, this implementation drifts: the job fails, naming the first differing item; conform again.
+# - Situation 2, a new semantics: open a pull request on adapton-consensus that updates the standard, and put its
+#   branch in this repository's `consensus-ref` file (normally `main`); this job then checks against the proposal.
+#   The proposal and the three implementations' pull requests merge together once all three reproduce it, and
+#   `consensus-ref` goes back to `main`.
+# (Fumola's own tests, its benches and its other workflows build nothing from adapton-rs or adapton-ml: the standard
+# stands for all three.)
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  consensus:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: self
+      - name: The standard to check against (consensus-ref)
+        id: ref
+        run: echo "ref=$(head -1 self/consensus-ref 2>/dev/null || echo main)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: Adapton/adapton-consensus
+          ref: ${{ steps.ref.outputs.ref }}
+          path: consensus
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: self
+      - name: fumola-eval, from this pull request
+        working-directory: self
+        run: cargo build --release -p fumola --bin fumola-eval
+      - name: Against the standard
+        run: python3 consensus/tools/run.py --standard --out out --fumola self
+      - name: The report
+        if: always()
+        run: cat out/report.md >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: consensus
+          path: out

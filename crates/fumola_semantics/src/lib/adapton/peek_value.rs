@@ -229,6 +229,7 @@ impl PeekValue for Event {
     fn into_value_(self) -> Value_ {
         match self {
             Event::AddNode(v) => variant("addNode", v.into_value_()),
+            Event::PokeNode(v) => variant("pokeNode", v.into_value_()),
             Event::AddEdge(edge_id) => variant("addEdge", edge_id.into_value_()),
             Event::UpdateEdge(edge_id) => variant("updateEdge", edge_id.into_value_()),
             Event::RemoveEdge(edge_id) => variant("removeEdge", edge_id.into_value_()),
