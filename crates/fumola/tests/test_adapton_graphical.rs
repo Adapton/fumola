@@ -110,15 +110,17 @@ fn test_poke_signals() {
     );
 }
 
-/// A thunk captures the bindings its body names: put again where only an unused binding differs, it is the same thunk
-/// (a matched put: an allocation edge, no new node), and forcing it still finds what its body names.
+/// A thunk captures the bindings its body names: made again by the same code where only an unused binding differs
+/// (`unused`), it is the same thunk (a matched put: an allocation edge, no new node), and forcing it still finds what its
+/// body names. (The same code: a thunk's body carries its source position, so two places never make one thunk.)
 #[test]
 fn test_thunk_captures_what_it_names() {
     assert_(
         r#"
     let a = 1;
-    let t1 = do { let unused = 1; 7 := thunk { a + 1 } };
-    let t2 = do { let unused = 2; 7 := thunk { a + 1 } };
+    let mk = func(unused : Nat) : Any { 7 := thunk { a + 1 } };
+    let t1 = mk(1);
+    let t2 = mk(2);
     let v = force t2;
     (v, (switch (@(`adapton(`state))) { case (#Graphical(g)) g }).history.events.size())"#,
         "(2, 7)",
