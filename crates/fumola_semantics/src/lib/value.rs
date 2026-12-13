@@ -148,6 +148,65 @@ impl Symbol {
     }
 }
 
+/// A text or character literal's escapes made the characters they stand for, as Motoko's: `\\n`, `\\r`, `\\t`,
+/// `\\0`, `\\\\`, `\\"`, `\\'` and `\\u{HEX}`. (Until now a literal's escapes were kept as written, so a
+/// program that wrote JSON, as adapton.fumola's IntoJSON does, wrote `\\"` where it meant `"`.) An escape this does
+/// not know is kept as written.
+pub fn unescape(s: &str) -> String {
+    if !s.contains('\\') {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match it.next() {
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some('0') => out.push('\0'),
+            Some('\\') => out.push('\\'),
+            Some('"') => out.push('"'),
+            Some('\'') => out.push('\''),
+            Some('u') if it.peek() == Some(&'{') => {
+                it.next();
+                let hex: String = it.by_ref().take_while(|c| *c != '}').collect();
+                match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+                    Some(ch) => out.push(ch),
+                    None => {
+                        out.push_str("\\u{");
+                        out.push_str(&hex);
+                        out.push('}');
+                    }
+                }
+            }
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod unescape_tests {
+    use super::unescape;
+    #[test]
+    fn escapes() {
+        assert_eq!(unescape(r#"a\"b"#), "a\"b");
+        assert_eq!(unescape(r"x\ny\tz"), "x\ny\tz");
+        assert_eq!(unescape(r"\\begin"), "\\begin");
+        assert_eq!(unescape(r"\u{48}i"), "Hi");
+        assert_eq!(unescape(r"\q"), "\\q");
+        assert_eq!(unescape("plain"), "plain");
+    }
+}
+
 pub type Value_ = Shared<Value>;
 
 pub type Pointer = crate::vm_types::Pointer;
@@ -513,8 +572,8 @@ impl Value {
             Literal::Float(n) => {
                 Value::Float(n.replace('_', "").parse().map_err(|_| ValueError::Float)?)
             }
-            Literal::Char(s) => Char(s[1..s.len() - 1].parse().map_err(|_| ValueError::Char)?),
-            Literal::Text(s) => Text(crate::value::Text::from(s[1..s.len() - 1].to_string())),
+            Literal::Char(s) => Char(unescape(&s[1..s.len() - 1]).parse().map_err(|_| ValueError::Char)?),
+            Literal::Text(s) => Text(crate::value::Text::from(unescape(&s[1..s.len() - 1]))),
             Literal::Blob(v) => Blob(v.clone()),
         })
     }
