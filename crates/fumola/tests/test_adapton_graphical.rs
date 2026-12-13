@@ -86,7 +86,7 @@ fn test_poke_signals() {
     assert_(
         r#"
     let p = 7 := 1;
-    let t = 8 := thunk { @p };
+    let t = 8 := thunk { @(p) };
     let _ = force t;
     let _ = prim "adaptonPoke" (prim "adaptonPointer" 7, 2);
     (switch (@(`adapton(`state))) { case (#Graphical(g)) g }).history.events"#,
