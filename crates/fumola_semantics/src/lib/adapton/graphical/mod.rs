@@ -1069,18 +1069,22 @@ impl GraphicalState {
     /// reader at all.
     fn signal(&mut self, counts: &mut Counts, pointer: &Pointer, new_value: &Value_, from: NodeId) {
         let start = (pointer.clone(), self.time.clone());
-        let observed = |action: &Action| {
-            matches!(
-                action,
-                Action::Get(_) | Action::Force(..) | Action::ForceBegin(_)
-            )
+        // A reader that could be marked: a get, a force, or an allocation made by a thunk (not the
+        // root's, which is never marked). Counting gets and forces alone left a thunk's allocation
+        // edge unmarked when nothing had yet read the name it allocated: adapton-rs's port of the
+        // sort lost an element after 42 kept removals at 500 elements, K = 1 (its
+        // tests/repair_after_reallocation.rs), the case ^ticket(1048)'s allocation edges are for.
+        let root = Self::root_node();
+        let observed = |edge: &Edge| match &edge.action {
+            Action::Get(_) | Action::Force(..) | Action::ForceBegin(_) => true,
+            Action::Put(_) => edge.source != root,
         };
         let has_readers = self
             .edges_by_target
             .get(&start)
             .map(|ids| {
                 ids.iter()
-                    .any(|id| self.edges.get(id).map_or(false, |e| observed(&e.action)))
+                    .any(|id| self.edges.get(id).map_or(false, |e| observed(e)))
             })
             .unwrap_or(false);
         if !has_readers {
