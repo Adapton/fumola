@@ -1,6 +1,7 @@
 #![feature(iterator_try_collect)]
 pub mod adapton;
 pub mod quoted;
+pub mod closure_env;
 //pub mod ast_traversal;
 pub mod candid_utils;
 pub mod convert;

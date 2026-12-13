@@ -195,7 +195,10 @@ pub fn exp_step<A: Active>(active: &mut A, exp: Exp_) -> Result<Step, Interrupti
             Ok(Step {})
         }
         Thunk(e) => {
-            *active.cont() = cont_value(Value::Thunk(closed(active, e.fast_clone())));
+            // (the bindings the body names, not every binding in scope: crate::closure_env)
+            let mut c = closed(active, e.fast_clone());
+            c.env = crate::closure_env::restrict(&c.env, e);
+            *active.cont() = cont_value(Value::Thunk(c));
             Ok(Step {})
         }
         Call(e1, inst, e2) => {
