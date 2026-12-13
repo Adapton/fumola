@@ -64,6 +64,11 @@
 //!    `all-clean-out` check on the popped node then reads a stale allocation as the *double
 //!    use* of one name for two things. This code makes that check directly instead --
 //!    `check_double_use`, at the put -- rather than by marking; see item 8.
+//!    (^ticket(1048), 2026-12-12) Changed: an allocation edge is now marked when the name it allocated is given other
+//!    contents, and repair checks it by `consistent-action` (what it allocated is what the name holds now), as Nominal
+//!    Adapton's `dirty-paths-in` and Section 5.2's reset do. Without it a thunk that allocated a name and returned a
+//!    handle to it was never re-checked when another thunk allocated that name otherwise, and report 92's sort lost
+//!    elements after kept, queried removals.
 //! 4. **A matched put.** Nominal Adapton's `Eval-refClean` / `Eval-thunkClean` add an
 //!    allocation edge and change nothing else when the contents are unchanged. This code does
 //!    the same while `Settings::put_matches_equal_values` holds (the default), and counts it in
@@ -392,6 +397,16 @@ fn history_on() -> bool {
                 .map(|v| v != "0")
                 .unwrap_or(true)
     })
+}
+
+/// (^ticket(1048), diagnosis) FUMOLA_ENGINE_LOG=1: each put, cache decision, signal and repair to stderr
+fn elog_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("FUMOLA_ENGINE_LOG").map(|v| v == "1").unwrap_or(false))
+}
+fn short(v: &Value_) -> String {
+    let s = format!("{:?}", v);
+    if s.len() > 160 { format!("{}…", &s[..160]) } else { s }
 }
 
 impl GraphicalState {
@@ -1083,13 +1098,21 @@ impl GraphicalState {
                     continue; // DT-alreadyDirty
                 }
                 let misaligned = match &edge.action {
-                    Action::Put(_) => false, // DT-stillClean: an allocation is not an observation
+                    // (^ticket(1048)) Nominal Adapton's dirty-paths-in marks allocation edges too (OOPSLA 2015, Figure 6;
+                    // section 5.2: a re-allocation "dirties any incoming edges"): an allocation that recorded other
+                    // contents than the name now holds is misaligned, its source having returned a handle to a name
+                    // another thunk has since allocated otherwise. Repair checks it by consistent-action. Without this,
+                    // report 92's sort lost elements after kept, queried removals (n 300, K 3; n 3000, K 4, #all).
+                    // (only a thunk's allocation: the top level caches nothing, so an editor's own allocation edges need
+                    // no re-check)
+                    Action::Put(allocated) => !forces_only && allocated != new_value && edge.source != Self::root_node(),
                     Action::Get(seen) => !forces_only && seen != new_value, // misaligned(Space, v)
                     Action::Force(..) | Action::ForceBegin(_) => true, // both patterns match a force
                 };
                 if !misaligned {
                     continue;
                 }
+                if elog_on() { eprintln!("  signal edge {:?} {} -> {:?} from {:?}", id.0, match &edge.action { Action::Get(_) => "get", Action::Force(..) => "force", Action::ForceBegin(_) => "forcebegin", Action::Put(_) => "put" }, edge.target.0, edge.source.0); }
                 self.set_status(id, Align::Signaled); // DT-cleanIntoDirty ...
                 counts.edges_signaled += 1;
                 // ... whose recursive premise dirties the `forces` into the edge's source.
@@ -1240,6 +1263,7 @@ impl CacheState for GraphicalState {
                     _ => false,
                 };
                 if same && settings.put_matches_equal_values {
+                    if elog_on() { eprintln!("put {:?}: matched, by {:?}", pointer, self.current_node.0); }
                     counts.put_matched += 1;
                     if beh == PutBeh::Put {
                         let target = (pointer, time, old_meta);
@@ -1255,6 +1279,7 @@ impl CacheState for GraphicalState {
                         return Err(e);
                     }
                 }
+                if elog_on() { eprintln!("put {:?}: new version, by {:?}: {}", pointer, self.current_node.0, if is_thunk { String::from("thunk") } else { short(&value) }); }
                 self.extend_history_with_new_node(&pointer, None, &new_node);
                 let node_id = self.insert_version(&pointer, &time, new_node);
                 self.count_and_link_put(counts, &value, is_thunk, beh, &node_id)?;
@@ -1352,6 +1377,7 @@ impl CacheState for GraphicalState {
                         .get(id)
                         .map_or(false, |e| e.status == Align::Signaled)
                 });
+                if elog_on() { eprintln!("force {:?}: {}", node_id.0, if signaled { "repair" } else { "hit" }); }
                 if !signaled {
                     counts.force_begin_cache_hit += 1;
                     self.extend_history_with_event(Event::ForceEnd(edge_id));
@@ -1381,6 +1407,7 @@ impl CacheState for GraphicalState {
                         edge_id
                     }
                 };
+                if elog_on() { eprintln!("force {:?}: miss", node_id.0); }
                 self.extend_history_with_event(Event::ForceBegin(edge_id.clone(), None));
                 counts.force_begin_cache_miss += 1;
                 self.push_stack(FrameKind::Force(node_id.clone(), edge_id));
@@ -1398,7 +1425,7 @@ impl CacheState for GraphicalState {
             .get_node_mut(&self.current_node.0.clone(), &self.now())
             .ok_or(Error::UnreachableForceEnd)?;
         if !settings.force_end_forgets_result {
-            node.set_cache_value(meta_time, value, trace)?;
+            node.set_cache_value(meta_time, value, trace.clone())?;
         }
         let action = node.force_action()?;
         if true {
@@ -1412,6 +1439,14 @@ impl CacheState for GraphicalState {
             FrameKind::Force(_node_id, edge_id) => {
                 self.extend_history_with_event(Event::ForceEnd(edge_id.clone()));
                 self.update_edge(&edge_id, action, Some(fr.meta_time))?;
+                // (^ticket(1048)) a thunk that ends with a signaled edge in its own trace -- one of its dependencies was
+                // re-allocated with new contents while it ran, after it had used it -- has a result built on a stale
+                // value: Nominal Adapton's all-clean-out does not hold. Its demand edge stays signaled, so its forcer
+                // sees it (at its own end, or in its repair's walk) instead of taking the value as aligned.
+                if trace.iter().any(|id| self.edges.get(id).map_or(false, |e| e.status == Align::Signaled)) {
+                    if elog_on() { eprintln!("force end {:?}: dirty at its end; demand edge left signaled", fr.current_node.0); }
+                    self.set_status(&edge_id, Align::Signaled);
+                }
                 self.extend_history_with_edge_update(edge_id)?;
             }
             // `force_end` is reached only from the force this pops.
@@ -1453,12 +1488,23 @@ impl CacheState for GraphicalState {
                 None => return Err(Error::Internal(line!())),
             };
             if edge.status == Align::Aligned {
-                rf.index += 1; // CT-alreadyClean; also every Put edge, which signaling never marks
+                rf.index += 1; // CT-alreadyClean; also every Put edge whose allocation still holds
                 continue;
             }
             match edge.action.clone() {
-                Action::Put(_) => {
-                    rf.index += 1;
+                // Nominal Adapton's consistent-action for an allocation: what it allocated is what the name holds now
+                Action::Put(allocated) => {
+                    let current = {
+                        let (_, target) = self.get_node(&edge.target.0)?;
+                        target.get_value()?
+                    };
+                    if current == allocated {
+                        self.set_status(&edge_id, Align::Aligned);
+                        counts.edges_aligned += 1;
+                        rf.index += 1;
+                    } else {
+                        rf.misaligned = true;
+                    }
                 }
                 Action::Get(seen) => {
                     // The recipe's `CT-dirtyIntoClean` asks `clean(qq)` of the target first and
@@ -1486,12 +1532,25 @@ impl CacheState for GraphicalState {
                 }
             }
         }
+        // (^ticket(1048)) Nominal Adapton's force needs all-clean-out at its end, not only a walk that passed every edge
+        // once: a re-evaluation further along the walk can re-allocate a name with new contents and signal edges this
+        // walk had already found aligned (a merge's rest thunk moving between allocators). Then walk again from the
+        // start. Without this, report 92's sort kept a stale output chunk after two kept removals (n 200, K 1).
+        if !rf.misaligned
+            && rf.trace.iter().any(|id| self.edges.get(id).map_or(false, |e| e.status == Align::Signaled))
+        {
+            if elog_on() { eprintln!("repair {:?}: edges signaled again during the walk; walking again", rf.node_id.0); }
+            rf.index = 0;
+            self.replace_repair_frame(rf);
+            return self.repair_step(counts);
+        }
         if !rf.misaligned {
             let (meta, value) = match self.node_by_id(&rf.node_id) {
                 Some(Node::Thunk(tc)) => tc.result.clone().ok_or(Error::Internal(line!()))?,
                 _ => return Err(Error::Internal(line!())),
             };
             self.pop_stack()?;
+            if elog_on() { eprintln!("repair {:?}: aligned", rf.node_id.0); }
             self.extend_history_with_event(Event::RepairEnd(rf.node_id, RepairOutcome::Aligned));
             self.extend_history_with_event(Event::ForceEnd(rf.demand_edge));
             self.collect_unreached();
@@ -1523,6 +1582,7 @@ impl CacheState for GraphicalState {
         self.extend_history_with_new_node(&pointer, Some(&time), &new_node);
         let new_id = self.insert_version(&pointer, &time, new_node);
         self.extend_history_with_event(Event::AddNode(new_id.clone()));
+        if elog_on() { eprintln!("repair {:?}: re-evaluated", rf.node_id.0); }
         self.extend_history_with_event(Event::RepairEnd(rf.node_id, RepairOutcome::Reevaluated));
         counts.reevaluations += 1;
         self.push_stack(FrameKind::Force(new_id.clone(), rf.demand_edge));
@@ -1541,7 +1601,15 @@ impl CacheState for GraphicalState {
             _ => return Err(Error::Internal(line!())),
         };
         let (edge_id, seen) = rf.awaiting.take().ok_or(Error::Internal(line!()))?;
-        if value == seen {
+        // (^ticket(1048)) the target is up to date only if its own trace is all clean now (all-clean-out)
+        let target_dirty = match self.edges.get(&edge_id).map(|e| e.target.0.clone()) {
+            Some(p) => match self.get_node(&p) {
+                Ok((_, Node::Thunk(t))) => t.trace.iter().any(|id| self.edges.get(id).map_or(false, |e| e.status == Align::Signaled)),
+                _ => false,
+            },
+            None => false,
+        };
+        if value == seen && !target_dirty {
             self.set_status(&edge_id, Align::Aligned);
             counts.edges_aligned += 1;
             rf.index += 1;
