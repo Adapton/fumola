@@ -61,3 +61,51 @@ fn test_events_do_big() {
 ]"#,
     );
 }
+
+/// A poke logs `PokeNode` when it makes a version, and nothing when the cell already holds the
+/// value; its meta-time ticks either way.
+#[test]
+fn test_poke_events() {
+    assert_(
+        r#"
+    let _ = prim "adaptonPoke" (prim "adaptonPointer" 7, 1);
+    let _ = prim "adaptonPoke" (prim "adaptonPointer" 7, 1);
+    let _ = prim "adaptonPoke" (prim "adaptonPointer" 7, 2);
+    (switch (@(`adapton(`state))) { case (#Graphical(g)) g }).history.events"#,
+        r#"
+[
+  {event = #PokeNode(#Symbol(#Nat(7)), #Now, [1]); meta_time = [1]},
+  {event = #PokeNode(#Symbol(#Nat(7)), #Now, [3]); meta_time = [3]}
+]"#,
+    );
+}
+
+/// A poke of a cell with readers signals them, as a put does, with no allocation edge.
+#[test]
+fn test_poke_signals() {
+    assert_(
+        r#"
+    let p = 7 := 1;
+    let t = 8 := thunk { @p };
+    let _ = force t;
+    let _ = prim "adaptonPoke" (prim "adaptonPointer" 7, 2);
+    (switch (@(`adapton(`state))) { case (#Graphical(g)) g }).history.events"#,
+        r#"
+[
+  {event = #AddNode(#Symbol(#Nat(7)), #Now, [1]); meta_time = [1]},
+  {event = #AddEdge([1001]); meta_time = [1]},
+  {event = #AddNode(#Symbol(#Nat(8)), #Now, [2]); meta_time = [2]},
+  {event = #AddEdge([1002]); meta_time = [2]},
+  {event = #AddEdge([1003]); meta_time = [3]},
+  {event = #ForceBegin([1003], null); meta_time = [3]},
+  {event = #AddEdge([1004]); meta_time = [4]},
+  {event = #ForceEnd([1003]); meta_time = [5]},
+  {event = #UpdateEdge([1003]); meta_time = [5]},
+  {event = #PokeNode(#Symbol(#Nat(7)), #Now, [6]); meta_time = [6]},
+  {event = #SignalingBegin(#Symbol(#Nat(7)), #Now, [6]); meta_time = [6]},
+  {event = #EdgeSignaled([1004]); meta_time = [6]},
+  {event = #EdgeSignaled([1003]); meta_time = [6]},
+  {event = #SignalingEnd(#Symbol(#Nat(7)), #Now, [6]); meta_time = [6]}
+]"#,
+    );
+}

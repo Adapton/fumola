@@ -110,6 +110,11 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub enum Event {
     AddNode(NodeId),
+    /// A poke made a node: a new version, written without an allocation edge (a counter's bump,
+    /// in `Counters.fumola`). Like `AddNode` it names the version, and the poke signals the
+    /// cell's readers as a put does; unlike `AddNode`, no allocation edge follows. A poke of what
+    /// the cell already holds makes no version and logs nothing (its meta-time still ticks).
+    PokeNode(NodeId),
     AddEdge(EdgeId),
     UpdateEdge(EdgeId),
     /// An edge leaving the live graph: a re-evaluated thunk's old trace (Nominal Adapton's
@@ -767,6 +772,8 @@ impl GraphicalState {
             let edge_id =
                 self.new_edge_helper(Action::Put(value.clone()), node_id.clone(), None)?;
             self.extend_history_with_event(Event::AddEdge(edge_id));
+        } else if beh == PutBeh::Poke {
+            self.extend_history_with_event(Event::PokeNode(node_id.clone()));
         }
         Ok(())
     }

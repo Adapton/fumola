@@ -58,6 +58,10 @@ module {
         
         public type Event = {
             #addNode : NodeId;
+            // A poke made a node: a new version, with no allocation edge (a counter's bump).
+            // It signals the cell's readers as a put does. A poke of what the cell already
+            // holds makes no version and logs nothing.
+            #pokeNode : NodeId;
             #addEdge : EdgeId;
             #updateEdge : EdgeId;
             // A re-evaluated thunk's old trace leaving the live graph. Emitted by repair.
@@ -1158,6 +1162,9 @@ module {
                 (switch(ev.event) {
                     case (#addNode(node_id)) {
                             ", \"type\": \"addNode\", \"nodeId\": " # fromNodeId(node_id)
+                    };
+                    case (#pokeNode(node_id)) {
+                            ", \"type\": \"pokeNode\", \"nodeId\": " # fromNodeId(node_id)
                     };
                     case (#addEdge(edge_id)) {
                             ", \"type\": \"addEdge\", \"edgeId\": " # fromEdgeId(edge_id)
