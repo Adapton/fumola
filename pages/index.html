@@ -72,6 +72,19 @@
         font-size: clamp(16px, 11px + 0.55vw, 22px);
       }
 
+      /* (Adapton/fumola ^ticket(1030); Matthew, 2026-12-12: the ratio of nav bar to margin to content, "just right on the
+         main matthewhammer.org page", everywhere) Beside the nav bar (nav.js's --cnav-w, or the 2.8rem its folded button
+         keeps), the rem is the room the 45rem column has, so the column fills it and its text grows with it; from 1440px
+         a right strip of min(340px, 14vw) stays empty, as matthewhammer.org's holds its drawing. As its style.css. */
+      @media (min-width: 48rem) {
+        html { --nav-room: var(--cnav-w, 0px); --fungi-w: 0px; font-size: clamp(16px, (100vw - var(--nav-room) - var(--fungi-w) - 24px) / 45, 40px); }
+        html.cnav-off { --nav-room: 2.8rem; }
+      }
+      @media (min-width: 1440px) {
+        html { --fungi-w: min(340px, 14vw); }
+        body { padding-right: var(--fungi-w); }
+      }
+
       body {
         margin: 0;
         background: var(--bg);
