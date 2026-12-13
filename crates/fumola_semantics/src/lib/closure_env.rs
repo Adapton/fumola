@@ -8,8 +8,9 @@
 //! function and the arguments its body uses). Now a thunk captures only the bindings its body names, as Fumola's JIT
 //! already made its thunks (`fumola_jit`'s `thunk`: the body's mentions among the bindings in scope).
 //!
-//! The names are a body's *mentions*: every variable occurrence (`Exp::Var`) and every unquoted name in a quotation
-//! (an `IdPos` with `unquote`, which a quotation reads from the environment when it is closed), wherever they occur. A
+//! The names are a body's *mentions*: every variable occurrence (`Exp::Var`), every punned record field (`{ name }`,
+//! an `ExpField` with no expression, which reads the variable `name`) and every unquoted name in a quotation (an
+//! `IdPos` with `unquote`, which a quotation reads from the environment when it is closed), wherever they occur. A
 //! mention of a name the body binds itself counts too, so this is the free variables or a few more: a closure keeps
 //! at most a few bindings it does not need, which can only make two thunks differ, never make a body miss one it
 //! reads. They are found once per body (the syntax tree, walked through its `Serialize` form, which covers every
@@ -35,6 +36,12 @@ fn collect(v: &serde_json::Value, out: &mut Vec<String>) {
                     strings(x, out);
                 } else {
                     collect(x, out);
+                }
+            }
+            // a punned record field, `{ name }` (an ExpField with no expression): it reads the variable `name`
+            if m.contains_key("id") && m.get("exp") == Some(&J::Null) && m.contains_key("mut_") {
+                if let Some(id) = m.get("id") {
+                    strings(id, out);
                 }
             }
             // an IdPos marked `unquote`: a name a quotation reads from the environment

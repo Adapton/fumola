@@ -124,3 +124,15 @@ fn test_thunk_captures_what_it_names() {
         "(2, 7)",
     );
 }
+
+/// A punned record field in a thunk's body reads the variable of its name: the thunk captures it.
+#[test]
+fn test_thunk_captures_a_punned_field() {
+    assert_(
+        r#"
+    let name = 5;
+    let t = 9 := thunk { { name; other = 1 } };
+    (force t).name"#,
+        "5",
+    );
+}
