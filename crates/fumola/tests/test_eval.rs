@@ -99,6 +99,13 @@ fn vm_tuple_proj() {
     assert_("(1, 2).0", "1");
     assert_("(1, 2).1", "2");
     assert_x("(1, 2).2", &type_mismatch_!());
+    // (Adapton/fumola#158) an index after an index, and a field after an index
+    assert_("((1, 2), 3).0.1", "2");
+    assert_("((1, (2, 4)), 3).0.1.1", "4");
+    assert_("(1, [2, 3]).1.size()", "2");
+    assert_("((0, [2, 3, 4]), 1).0.1.size()", "3");
+    assert_("let cs = [(#a, [1]), (#b, [2, 3])]; cs[1].1.size()", "2");
+    assert_("(1, [2, 3]).1 .size()", "2");
 }
 
 #[test]
