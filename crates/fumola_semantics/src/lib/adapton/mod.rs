@@ -11,6 +11,7 @@ use reserved::ReservedSymbol;
 pub mod diff;
 pub mod graphical;
 pub mod peek_value;
+pub mod proj;
 mod simple;
 
 pub mod state;
@@ -30,6 +31,9 @@ pub trait AdaptonState {
     fn put_pointer(&mut self, pointer: Pointer, value: Value_) -> Res<()>;
     fn put_symbol(&mut self, symbol: Symbol_, value: Value_) -> Res<Pointer>;
     fn get_pointer(&mut self, pointer: Pointer) -> Res<Value_>;
+    /// A projected get (`proj.rs`): the part `proj` takes of what the cell holds, recorded as an edge that depends on
+    /// that part alone.
+    fn get_pointer_at(&mut self, pointer: Pointer, proj: Value_) -> Res<Value_>;
     fn put_pointer_delay(&mut self, pointer: Pointer, time: Time, value: Value_) -> Res<()>;
     fn put_symbol_delay(&mut self, symbol: Symbol_, time: Time, value: Value_) -> Res<Pointer>;
     fn force_begin(&mut self, pointer: Pointer) -> Res<ForceBeginResult>;

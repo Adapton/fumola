@@ -135,6 +135,9 @@ pub trait CacheState {
         value: Value_,
     ) -> Res<Pointer>;
     fn get_pointer(&mut self, pointer: Pointer) -> Res<Value_>;
+    /// A projected get: the part `proj` takes of what the cell holds, the edge depending on that part alone
+    /// (`proj.rs`).
+    fn get_pointer_at(&mut self, pointer: Pointer, proj: Value_) -> Res<Value_>;
     fn put_pointer_delay(&mut self, pointer: Pointer, time: Time, value: Value_) -> Res<()>;
     fn put_symbol_delay(&mut self, symbol: Symbol_, time: Time, value: Value_) -> Res<Pointer>;
     fn force_begin(
@@ -366,6 +369,17 @@ impl AdaptonState for State {
                 InnerState::Simple(s) => s.get_pointer(pointer),
                 InnerState::Graphical(g) => g.get_pointer(pointer),
             }
+        }
+    }
+
+    fn get_pointer_at(&mut self, pointer: Pointer, proj: Value_) -> Res<Value_> {
+        if !super::proj::is_projection(&proj) {
+            return Err(Error::TypeMismatch(line!()));
+        }
+        self.counts.get += 1;
+        match &mut self.inner {
+            InnerState::Simple(s) => s.get_pointer_at(pointer, proj),
+            InnerState::Graphical(g) => g.get_pointer_at(pointer, proj),
         }
     }
 

@@ -238,6 +238,10 @@ impl CacheState for SimpleState {
         let cell = self.get_cell(&pointer)?;
         cell.get_value()
     }
+    fn get_pointer_at(&mut self, pointer: Pointer, proj: Value_) -> Res<Value_> {
+        let v = self.get_pointer(pointer)?;
+        super::proj::apply(&proj, &v).ok_or(Error::TypeMismatch(line!()))
+    }
     fn navigate_begin(&mut self, nav: Navigation, symbol: Symbol_) -> Res<()> {
         self.push_stack();
         match &nav {

@@ -144,6 +144,8 @@ impl PeekValue for Action {
             }
             Action::Put(v) => variant("put", v),
             Action::Get(v) => variant("get", v),
+            // a projected get: the part it read, and the projection (adapton.fumola's `#getAt`)
+            Action::GetAt(v, p) => variant("getAt", Value::Tuple(crate::tup![v, p]).share()),
         }
     }
 }

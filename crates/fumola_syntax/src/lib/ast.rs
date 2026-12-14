@@ -1085,6 +1085,15 @@ pub enum PrimFunction {
     PerfMode,
     AdaptonScratch,
     SymbolHash,
+    /// The SipHash-1-3 (zero keys) of a symbol's one-line rendering, as a Nat: the portable hash `symbolLevel` draws
+    /// from, and the one adapton-ml, adapton-rs and adapton-lean compute (a hash trie's paths are its bits).
+    SymbolPrintHash,
+    /// A text as a symbol: the symbol that renders as that text (adapton-ml's `Symbol.text`), so that names a program
+    /// builds from text (`ctx-a0`, a path `/01`) print and hash as the other implementations' do.
+    SymbolOfText,
+    /// A projected get (adapton.fumola's `getAt`): `(pointer, projection)`, the part the projection takes of what the
+    /// cell holds, recorded as an edge that depends on that part alone.
+    AdaptonGetAt,
     IntoSymbol,
     WriteFile,
     RustDebugText,
@@ -1132,6 +1141,9 @@ impl PrimFunction {
             "\"perfMode\"" => PerfMode,
             "\"adaptonScratch\"" => AdaptonScratch,
             "\"symbolHash\"" => SymbolHash,
+            "\"symbolPrintHash\"" => SymbolPrintHash,
+            "\"symbolOfText\"" => SymbolOfText,
+            "\"adaptonGetAt\"" => AdaptonGetAt,
             "\"intoSymbol\"" => IntoSymbol,
             "\"hashMapNew\"" => Collection(HashMap(HashMapFunction::New)),
             "\"hashMapPut\"" => Collection(HashMap(HashMapFunction::Put)),

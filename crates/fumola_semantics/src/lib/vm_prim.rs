@@ -168,6 +168,40 @@ pub fn call_prim_function<A: Active>(
             *active.cont() = cont_value(v);
             Ok(Step {})
         }
+        SymbolPrintHash => {
+            if let Ok(symbol) = args.as_ref().into_sym_or(()) {
+                let hash = symbol.as_ref().portable_hash();
+                *active.cont() = Cont::Value_(Value::Nat(hash.into()).into());
+                Ok(Step {})
+            } else {
+                type_mismatch!(file!(), line!())
+            }
+        }
+        SymbolOfText => {
+            if let Ok(text) = args.as_ref().into_text_or(()) {
+                let symbol = crate::Shared::new(crate::value::Symbol::Id(fumola_syntax::ast::Id::new(text.to_string())));
+                *active.cont() = cont_value(Value::Symbol(symbol));
+                Ok(Step {})
+            } else {
+                type_mismatch!(file!(), line!())
+            }
+        }
+        AdaptonGetAt => {
+            let pair = args.into_tuple_or(type_mismatch_!(file!(), line!()))?;
+            if pair.len() != 2 {
+                type_mismatch!(file!(), line!())
+            }
+            let p = match pair[0].into_adapton_pointer_or(()) {
+                Ok(p) => p,
+                Err(()) => match pair[0].into_sym_or(()) {
+                    Ok(s) => adapton::Space::Symbol(s),
+                    Err(()) => type_mismatch!(file!(), line!()),
+                },
+            };
+            let v = active.adapton().get_pointer_at(p, pair[1].clone())?;
+            *active.cont() = Cont::Value_(v);
+            Ok(Step {})
+        }
         SymbolHash => {
             if let Ok(symbol) = args.as_ref().into_sym_or(()) {
                 let mut hasher = hash_map::DefaultHasher::new();
