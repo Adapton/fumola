@@ -1,0 +1,219 @@
+import A "../../system/adapton";
+import H "../../collections/hashTrie";
+import L "../../collections/loop";
+
+/// The type-checking experiment (Adapton/adapton-consensus, `typecheck`): a toy version of Hazel report 98's
+/// (hazelgrove/hazel#3248), the statics of a program of top-level definitions kept up to date across edits to one
+/// definition at a time. A port of adapton-consensus's `drivers/ocaml/typecheck.ml`, operation for operation, so
+/// that Fumola's history agrees with adapton-ml's item for item.
+///
+///    The language: definitions `x = e`, in order, each seeing the ones before it.
+///
+///      e ::= n | f | x | e + e | e - e | e * e | e > e | if e then e else e        (n an integer, f a float)
+///      types: Int | Float | Bool | Unknown (a variable not yet defined)
+///
+///    Checking a definition gives its type and its count of errors:
+///    - a literal: Int or Float, no error; a variable: its type from the context, or Unknown and 1 error if unbound;
+///    - `+ - *`: each operand Float or Bool is 1 error (Int and Unknown are not); the type is Int;
+///    - `>`: the same for its operands; the type is Bool;
+///    - `if`: a condition that is Int or Float is 1 error; branches of different types, neither Unknown, are 1 error;
+///      the type is the first branch's, or the second's if the first is Unknown.
+///
+///    The incremental program: the context is a hash trie (`hashTrie.fumola`), the context after definition `x` the
+/// version named `ctx-x`; the definitions are the steps of a loop (`loop.fumola`), chunked at whole level K; each
+/// definition's check is a thunk of its own, `check-x`, holding the version before it and the expression (what its body
+/// names), which looks up each variable the expression uses by projected gets; the step adds `x` and its type to the
+/// trie as version `ctx-x` and puts the errors in the cell `errors(x)`. An edit replaces one definition's expression;
+/// forcing the loop's root then repairs only what the change reached.
+module {
+
+  public type Ty = { #tInt; #tFloat; #tBool; #tUnknown };
+  public type Exp = {
+    #int : Nat;
+    #float : Float;
+    #var_ : Text;
+    #bin : (Text, Exp, Exp);
+    #gt : (Exp, Exp);
+    #if_ : (Exp, Exp, Exp);
+  };
+
+  public func tyCode(t : Ty) : Nat {
+    switch t { case (#tInt) 0; case (#tFloat) 1; case (#tBool) 2; case (#tUnknown) 3 }
+  };
+
+  // ---- the checker: a definition's type and errors, from a lookup of its variables
+
+  func arith(t : Ty) : Nat { switch t { case (#tFloat) 1; case (#tBool) 1; case _ 0 } };
+
+  public func check(look : Text -> ?Ty, e : Exp) : (Ty, Nat) {
+    switch e {
+      case (#int(_)) (#tInt, 0);
+      case (#float(_)) (#tFloat, 0);
+      case (#var_(x)) { switch (look(x)) { case (?t) (t, 0); case null (#tUnknown, 1) } };
+      case (#bin(_, a, b)) {
+        let (ta, ea) = check(look, a);
+        let (tb, eb) = check(look, b);
+        (#tInt, ea + eb + arith(ta) + arith(tb))
+      };
+      case (#gt(a, b)) {
+        let (ta, ea) = check(look, a);
+        let (tb, eb) = check(look, b);
+        (#tBool, ea + eb + arith(ta) + arith(tb))
+      };
+      case (#if_(c, a, b)) {
+        let (tc, ec) = check(look, c);
+        let (ta, ea) = check(look, a);
+        let (tb, eb) = check(look, b);
+        let ecnd = switch tc { case (#tInt) 1; case (#tFloat) 1; case _ 0 };
+        let ebr = if (ta != tb and ta != #tUnknown and tb != #tUnknown) 1 else 0;
+        ((if (ta == #tUnknown) tb else ta), ec + ea + eb + ecnd + ebr)
+      };
+    }
+  };
+
+  func mem(x : Text, acc : [Text], i : Nat) : Bool {
+    if (i >= acc.size()) false else if (acc[i] == x) true else mem(x, acc, i + 1)
+  };
+
+  func varsFrom(e : Exp, acc : [Text]) : [Text] {
+    switch e {
+      case (#int(_)) acc;
+      case (#float(_)) acc;
+      case (#var_(x)) { if (mem(x, acc, 0)) acc else prim "arrayPushBack" (acc, x) };
+      case (#bin(_, a, b)) varsFrom(b, varsFrom(a, acc));
+      case (#gt(a, b)) varsFrom(b, varsFrom(a, acc));
+      case (#if_(c, a, b)) varsFrom(b, varsFrom(a, varsFrom(c, acc)));
+    }
+  };
+
+  /// The variables an expression uses, once each, in the order first used.
+  public func varsOf(e : Exp) : [Text] { varsFrom(e, []) };
+
+  // ---- the programs and the edits
+
+  func name(prefix : Text, i : Nat) : Text { prefix # prim "natToText" i };
+
+  func term(a : Exp, prev : Exp, j : Nat) : Exp {
+    #if_(#gt(a, #int(j)), #bin("-", #bin("*", a, #int(j + 2)), prev), #bin("+", prev, #int(j)))
+  };
+
+  /// b_i's definition: small, `a_i + b_{i-1}`; large, six conditional terms over them, summed (as report 98's).
+  public func bBody(large : Bool, i : Nat) : Exp {
+    let a = #var_(name("a", i));
+    let prev = if (i == 0) #int(0) else #var_(name("b", i - 1));
+    if (not large) #bin("+", a, prev)
+    else {
+      var acc = term(a, prev, 0);
+      for (j in [1, 2, 3, 4, 5].vals()) { acc := #bin("+", acc, term(a, prev, j)) };
+      acc
+    }
+  };
+
+  /// N pairs of definitions, `a_i = i; b_i = ...`.
+  public func program(large : Bool, n : Nat) : [(Text, Exp)] {
+    var defs = [];
+    var i = 0;
+    while (i < n) {
+      defs := prim "arrayPushBack" (defs, (name("a", i), #int(i)));
+      defs := prim "arrayPushBack" (defs, (name("b", i), bBody(large, i)));
+      i += 1;
+    };
+    defs
+  };
+
+  /// An edit to a_i: `same` keeps its type (i + 1000), `new` makes it a Float (1.5), `orig` puts back `i`.
+  public func editExp(i : Nat, kind : Text) : Exp {
+    if (kind == "same") #bin("+", #int(i), #int(1000))
+    else if (kind == "new") #float(1.5)
+    else { assert (kind == "orig"); #int(i) }
+  };
+
+  // ---- the incremental program
+
+  public func versionName(x : Text) : Symbol { H.text("ctx-" # x) };
+
+  public func version(depth : Nat, x : Text) : H.T<Ty> {
+    { name = versionName(x); depth; root = A.pointer(H.nodeName(versionName(x), "/")) }
+  };
+
+  func lookups(trie : H.T<Ty>, vs : [Text], i : Nat, acc : [(Text, ?Ty)]) : [(Text, ?Ty)] {
+    if (i >= vs.size()) acc else lookups(trie, vs, i + 1, prim "arrayPushBack" (acc, (vs[i], H.find(trie, H.text(vs[i])))))
+  };
+
+  func assoc(found : [(Text, ?Ty)], x : Text, i : Nat) : ?Ty {
+    if (i >= found.size()) null else if (found[i].0 == x) found[i].1 else assoc(found, x, i + 1)
+  };
+
+  /// A definition's check, given the context version before it: each variable it uses looked up (projected gets,
+  /// path then key), then the checker.
+  public func checkDef(trie : H.T<Ty>, e : Exp) : (Ty, Nat) {
+    let found = lookups(trie, varsOf(e), 0, []);
+    check(func (x : Text) : ?Ty { assoc(found, x, 0) }, e)
+  };
+
+  /// A step of the loop: the version before it, the definition's check (a thunk of its own), its errors, its version.
+  public func step(before : Pointer<H.T<Ty>>, _s : Symbol, def : (Text, Exp)) : H.T<Ty> {
+    let (x, e) = def;
+    let prev = @ before;
+    let checkName = H.text("check-" # x);
+    let (t, errs) = force (checkName := thunk { checkDef(prev, e) });
+    let errors = A.pointer(H.text("errors")(H.text(x)));
+    errors := errs;
+    let _ = H.add(prev, versionName(x), H.text(x), t);
+    version(prev.depth, x)
+  };
+
+  func items(defs : [(Text, Exp)], i : Nat, acc : [(Symbol, (Text, Exp))]) : [(Symbol, (Text, Exp))] {
+    if (i >= defs.size()) acc else items(defs, i + 1, prim "arrayPushBack" (acc, (H.text("def-" # defs[i].0), defs[i])))
+  };
+
+  public func setup(k : Nat, defs : [(Text, Exp)]) : L.Loop<(Text, Exp), H.T<Ty>> {
+    let depth = H.depthFor(defs.size());
+    let empty = H.empty(H.text("ctx"), depth);
+    let lp = L.make(H.text("defs"), k, items(defs, 0, []), empty, step);
+    let _ = L.run(lp);
+    lp
+  };
+
+  func codes(defs : [(Text, Exp)], last : H.T<Ty>, i : Nat, acc : [Nat]) : [Nat] {
+    if (i >= defs.size()) acc
+    else {
+      let x = defs[i].0;
+      let t = switch (H.find(last, H.text(x))) { case (?t) t; case null #tUnknown };
+      let errs : Nat = @(A.pointer(H.text("errors")(H.text(x))));
+      codes(defs, last, i + 1, prim "arrayPushBack" (acc, 100 * tyCode(t) + errs))
+    }
+  };
+
+  /// The context after the last definition, and each definition's errors, read through the graph: "OUT [..]", for
+  /// each definition in order its type's code times 100 plus its errors (tools/typecheck_ref.py's).
+  public func out(lp : L.Loop<(Text, Exp), H.T<Ty>>, defs : [(Text, Exp)]) {
+    let last = @(L.valueAfter(lp, defs.size() - 1));
+    prim "print" ("OUT " # debug_show (codes(defs, last, 0, [])))
+  };
+
+  func setDef(defs : [(Text, Exp)], j : Nat, e : Exp, i : Nat, acc : [(Text, Exp)]) : [(Text, Exp)] {
+    if (i >= defs.size()) acc else setDef(defs, j, e, i + 1, prim "arrayPushBack" (acc, if (i == j) (defs[i].0, e) else defs[i]))
+  };
+
+  /// The experiment in history mode: the program (`large` or small, `n` pairs, chunked at `k`), its statics printed,
+  /// then each edit `(i, kind)` made, repaired and printed.
+  public func run(large : Bool, n : Nat, k : Nat, edits : [(Nat, Text)]) {
+    var defs = program(large, n);
+    var lp = setup(k, defs);
+    out(lp, defs);
+    for ((i, kind) in edits.vals()) {
+      let j = 2 * i;
+      defs := setDef(defs, j, editExp(i, kind), 0, []);
+      lp := L.replace(lp, j, defs[j]);
+      let _ = L.run(lp);
+      out(lp, defs);
+    };
+  };
+
+  #[test]
+  public func testSmall() {
+    A.reset();
+    run(false, 4, 0, [(0, "same"), (0, "new"), (0, "orig"), (3, "new")]);
+  };
+}

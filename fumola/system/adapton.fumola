@@ -130,6 +130,20 @@ module {
             #force_ : (Any, Any); // forced thunk and result can be any types.
             #put : Any;
             #get : Any;
+            // A projected get (`getAt`): the part of the cell's contents it read, and the projection that took it.
+            #getAt : (Any, Projection);
+        };
+
+        /// A projection: the part of a value a projected get depends on (`getAt`), as data, a path of steps applied
+        /// left to right (adapton-ml's `Proj`): a tuple's component or a variant's argument by position from 0, an
+        /// array's element, the value under a key in an array of pairs (an option), or several projections at once
+        /// (their parts as a tuple).
+        public type Projection = [ProjectionStep];
+        public type ProjectionStep = {
+            #field : Nat;
+            #index : Nat;
+            #key : Any;
+            #pick : [Projection];
         };
 
         public type NodeInfo = {
@@ -467,6 +481,15 @@ module {
     /// says only while a computation is in progress to record it against.
     public func get(s : Symbol) : Any {
         @(prim "adaptonPointer" (s))
+    };
+
+    /// A projected get: `proj` of what the cell `p` holds (adapton-ml's `get_at`), as `E[@p]` for the projection `E`
+    /// (`PeekInfo.Projection`: `[#field(1), #key(k)]` takes a variant's or tuple's second component, then the value
+    /// under `k` in that array of pairs, as an option). The edge records the projection and the part it read, so a put
+    /// that leaves that part unchanged signals nothing through it, and a repair compares only that part. `p` is a
+    /// pointer (or the symbol naming one).
+    public func getAt(p : Pointer, proj : PeekInfo.Projection) : Any {
+        prim "adaptonGetAt" (p, proj)
     };
 
     /// Read the cell that `s` names without recording anything. Answers an
@@ -876,6 +899,7 @@ module {
           switch (edge.action) {
             case(#put(value)) {{action=#put; value; forcedThunk=null; metaTimes=edge.metaTimes}};
             case(#get(value)) {{action=#get; value; forcedThunk=null; metaTimes=edge.metaTimes}};
+            case(#getAt(value, _)) {{action=#get; value; forcedThunk=null; metaTimes=edge.metaTimes}};
             case(#force_(t, value)) {{action=#force_; value; forcedThunk=?t; value; metaTimes=edge.metaTimes}};
             }
         };
@@ -1247,7 +1271,32 @@ module {
                 case (#get(v)) {
                     "{ \"type\": \"get\" " #
                     ", \"value\": " # fromAny(v)
+                };
+                // a projected get: a get, with its projection (written only for a projected edge, as adapton-ml's
+                // history writes it)
+                case (#getAt(v, p)) {
+                    "{ \"type\": \"get\" " #
+                    ", \"value\": " # fromAny(v) #
+                    ", \"projection\": " # debug_show (fromProjection(p))
                 }}) # "}"
+        };
+
+        /// A projection as adapton-ml writes it: `.1`, `[3]`, `{k}`, `(p, q)`, one step after another.
+        public func fromProjection(p : Projection) : Text {
+            var out = "";
+            for (s in p.vals()) {
+                out #= (switch s {
+                    case (#field(i)) "." # prim "natToText" i;
+                    case (#index(i)) "[" # prim "natToText" i # "]";
+                    case (#key(k)) "{" # debug_show k # "}";
+                    case (#pick(ps)) {
+                        var inner = "";
+                        for (q in ps.vals()) { inner #= (if (inner == "") "" else ", ") # fromProjection(q) };
+                        "(" # inner # ")"
+                    };
+                });
+            };
+            out
         };
         
         public func fromNode(node : Node) : Text {

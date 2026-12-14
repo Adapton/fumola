@@ -1,0 +1,356 @@
+import A "../system/adapton";
+
+/// Hash tries: finite maps from symbols, as Adapton structures whose lookups are themselves incremental.
+///
+///    A port of adapton-ml's `Hash_trie` (Adapton/adapton-ml#3, `src/hash_trie.ml`), node for node, so that the same
+/// program makes the same graph in Fumola as there (Adapton/adapton-consensus, the `typecheck` experiment). The
+/// structure is Pugh and Teitelbaum's hash trie ("Incremental computation via function caching", POPL 1989,
+/// section 6): each bit of a key's hash says left or right, so a trie's shape is a function of its keys alone.
+///
+/// - The nodes are cells named by the map's name and the path to them (`m(/0110)`), and a branch holds its children's
+///   handles (pointers), not their contents. A change to a value changes one leaf and nothing above it, and a put of
+///   equal contents signals nothing.
+/// - Every path exists before any lookup follows it: the empty map is a full tree of the chosen depth, made at once
+///   (`depthFor` chooses it from the number of keys). A lookup reads the nodes on its own path alone, each by a
+///   projected get (`A.getAt`): from a branch the child it takes, from the leaf the value under its key. So a change
+///   beside it, even in its own leaf, signals it nothing.
+/// - The depth is fixed for the map, and no operation shortens a path.
+/// - Every node keeps its subtree's number of keys first, so `size` is one projected get of the root.
+///
+///    A map is persistent: `add(m, name, k, v)` is a new version named `name`, sharing every node of `m` off `k`'s
+/// path. A key's path is the low `depth` bits of its symbol's hash (`prim "symbolPrintHash"`: SipHash-1-3 of its
+/// printed form, as adapton-ml, adapton-rs and adapton-lean compute it), bit 0 first. A leaf holds its keys sorted by
+/// `compare` (adapton-ml's `Symbol.compare`: by hash, then structure).
+module {
+
+  /// A node: a branch (the keys below; the subtrees for bit 0 and bit 1, by pointer), or a leaf at the full depth
+  /// (the number of keys here; the keys and their values, sorted by key).
+  public type Node<V> = {
+    #branch : (Nat, Pointer<Node<V>>, Pointer<Node<V>>);
+    #leaf : (Nat, [(Symbol, V)])
+  };
+
+  /// A version of a map: its name, its depth and its root's cell.
+  public type T<V> = { name : Symbol; depth : Nat; root : Pointer<Node<V>> };
+
+  /// A symbol that prints as the text given (adapton-ml's `Symbol.text`).
+  public func text(t : Text) : Symbol { prim "symbolOfText" t };
+
+  /// The name of the node at a path ("/" for the root, "/01" for left then right) in the map version `name`.
+  public func nodeName(name : Symbol, path : Text) : Symbol { name(text(path)) };
+
+  /// The symbol's hash, as adapton-ml's `Symbol.t`'s `h` keeps it (its low bits; `bit` and `compare` read it).
+  public func hash(k : Symbol) : Nat { prim "symbolPrintHash" k };
+
+  func pow2(i : Nat) : Nat { if (i == 0) 1 else 2 * pow2(i - 1) };
+
+  /// Bit `i` of a key's path.
+  public func bit(k : Symbol, i : Nat) : Nat { (hash(k) / pow2(i)) % 2 };
+
+  func pathFrom(k : Symbol, i : Nat, d : Nat, acc : Text) : Text {
+    if (i >= d) acc else pathFrom(k, i + 1, d, acc # (if (bit(k, i) == 0) "0" else "1"))
+  };
+
+  /// A key's path to depth `d`, as text: "/" then a '0' or '1' per level, bit 0 first.
+  public func pathOf(k : Symbol, d : Nat) : Text { pathFrom(k, 0, d, "/") };
+
+  /// adapton-ml's `Symbol.compare`: by hash (OCaml's 63-bit int, signed), then by structure (here, by printed form; two
+  /// different symbols with one hash do not arise in practice).
+  public func compare(a : Symbol, b : Symbol) : { #less; #equal; #greater } {
+    let ha = hash(a) % pow2(63);
+    let hb = hash(b) % pow2(63);
+    let na = ha >= pow2(62);
+    let nb = hb >= pow2(62);
+    if (a == b) #equal
+    else if (na and not nb) #less
+    else if (nb and not na) #greater
+    else if (ha < hb) #less
+    else if (ha > hb) #greater
+    else if (debug_show a < debug_show b) #less
+    else if (debug_show a > debug_show b) #greater
+    else #equal
+  };
+
+  func depthFrom(n : Nat, d : Nat) : Nat {
+    if (2 * pow2(d) < n and d < 61) depthFrom(n, d + 1) else d
+  };
+
+  /// The depth for a map of about `n` keys: at most two keys a leaf.
+  public func depthFor(n : Nat) : Nat { depthFrom(n, 0) };
+
+  /// The same, given the depth in use: kept while each leaf holds between half a key and eight on average
+  /// (hysteresis: a few keys more or fewer never change it); otherwise chosen afresh.
+  public func depthForFrom(current : Nat, n : Nat) : Nat {
+    let leaves = pow2(current);
+    if (current < 62 and n <= 8 * leaves and (current == 0 or 2 * n >= leaves)) current else depthFor(n)
+  };
+
+  // the empty map's cells at `path` (at level `i`) and below, every one, the leaves first; as adapton-ml's
+  // `Branch (0, empty_node .. "0", empty_node .. "1")`, which OCaml evaluates right to left, the "1" subtree first
+  func emptyNode<V>(name : Symbol, depth : Nat, path : Text, i : Nat) : Pointer<Node<V>> {
+    let contents = if (i == depth) { #leaf(0, []) } else {
+      let r = emptyNode(name, depth, path # "1", i + 1);
+      let l = emptyNode(name, depth, path # "0", i + 1);
+      #branch(0, l, r)
+    };
+    let s = nodeName(name, path);
+    s := contents
+  };
+
+  /// The empty map named `name`, of depth `depth` (see `depthFor`): all its `2^(depth+1) - 1` cells.
+  public func empty<V>(name : Symbol, depth : Nat) : T<V> {
+    assert depth <= 30;
+    { name; depth; root = emptyNode(name, depth, "/", 0) }
+  };
+
+  // ---- a new version: the cells on one key's path made anew, the rest shared
+
+  // a leaf's bindings with `k` set to `?v`, or removed (`null`), kept sorted by key
+  func updateFrom<V>(kvs : [(Symbol, V)], i : Nat, k : Symbol, op : ?V, acc : [(Symbol, V)]) : [(Symbol, V)] {
+    if (i >= kvs.size()) {
+      switch op { case (?v) prim "arrayPushBack" (acc, (k, v)); case null acc }
+    } else {
+      let c = compare(k, kvs[i].0);
+      if (c == #less) {
+        let acc2 = switch op { case (?v) prim "arrayPushBack" (acc, (k, v)); case null acc };
+        prim "arrayConcat" (acc2, prim "arraySlice" (kvs, i, kvs.size()))
+      } else if (c == #equal) {
+        let acc2 = switch op { case (?v) prim "arrayPushBack" (acc, (k, v)); case null acc };
+        prim "arrayConcat" (acc2, prim "arraySlice" (kvs, i + 1, kvs.size()))
+      } else updateFrom(kvs, i + 1, k, op, prim "arrayPushBack" (acc, kvs[i]))
+    }
+  };
+
+  // the version `name`'s cell at `path` (at level `i`) on `k`'s path, from `old`, the previous version's cell there,
+  // and the change in the number of keys below it (`#up`, `#same` or `#down`: sizes stay Nats, as adapton-ml's ints
+  // are, so that a put compares them alike); a put of contents equal to what the cell holds already changes nothing and
+  // signals nothing
+  func versionNode<V>(name : Symbol, path : Text, i : Nat, k : Symbol, op : ?V, old : Pointer<Node<V>>) : (Pointer<Node<V>>, { #up; #same; #down }) {
+    let (contents, delta) = switch (@ old) {
+      case (#leaf(n, kvs)) {
+        let kvs2 = updateFrom(kvs, 0, k, op, []);
+        let m = kvs2.size();
+        (#leaf(m, kvs2), if (m > n) #up else if (m < n) #down else #same)
+      };
+      case (#branch(n, l, r)) {
+        let b = bit(k, i);
+        let path2 = path # (if (b == 0) "0" else "1");
+        let (child, d) = versionNode(name, path2, i + 1, k, op, if (b == 0) l else r);
+        let n2 = switch d { case (#up) n + 1; case (#down) n - 1; case (#same) n };
+        ((if (b == 0) #branch(n2, child, r) else #branch(n2, l, child)), d)
+      };
+    };
+    let s = nodeName(name, path);
+    (s := contents, delta)
+  };
+
+  func change<V>(m : T<V>, name : Symbol, k : Symbol, op : ?V) : T<V> {
+    { name; depth = m.depth; root = (versionNode(name, "/", 0, k, op, m.root)).0 }
+  };
+
+  /// `m` with `k` bound to `v`, a new version named `name`: the cells on `k`'s path, `depth + 1` of them, the rest
+  /// shared with `m`. Made again with the same name and an equal value, it changes nothing; with a new value, only its
+  /// leaf changes.
+  public func add<V>(m : T<V>, name : Symbol, k : Symbol, v : V) : T<V> { change(m, name, k, ?v) };
+
+  /// `m` without `k`, a new version named `name`; `k`'s path stays, its leaf without `k`.
+  public func remove<V>(m : T<V>, name : Symbol, k : Symbol) : T<V> { change(m, name, k, null) };
+
+  // ---- lookups
+
+  func findAt<V>(node : Pointer<Node<V>>, k : Symbol, i : Nat, depth : Nat) : ?V {
+    if (i == depth) A.getAt(node, [#field(1), #key(k)])
+    else findAt(A.getAt(node, [#field(1 + bit(k, i))]), k, i + 1, depth)
+  };
+
+  /// The value bound to `k`, if any. It reads the cells on `k`'s path, from the root to its leaf, each by a projected
+  /// get: from a branch the child taken, from the leaf the value under `k`.
+  public func find<V>(m : T<V>, k : Symbol) : ?V { findAt(m.root, k, 0, m.depth) };
+
+  /// The number of keys bound in `m`, read from its root's stored count by one projected get: a reader of the size is
+  /// signaled only when the count changes, not when a value does.
+  public func size<V>(m : T<V>) : Nat { A.getAt(m.root, [#field(0)]) };
+
+  func bindingsAt<V>(node : Pointer<Node<V>>, acc : [(Symbol, V)]) : [(Symbol, V)] {
+    switch (@ node) {
+      case (#leaf(_, kvs)) prim "arrayConcat" (acc, kvs);
+      case (#branch(_, l, r)) bindingsAt(r, bindingsAt(l, acc));
+    }
+  };
+
+  /// Every binding, in path order (bit 0 first) and within a leaf by key: it reads every cell.
+  public func bindings<V>(m : T<V>) : [(Symbol, V)] { bindingsAt(m.root, []) };
+
+  // ---- filtering, keeping every path
+
+  func filterKvs<V>(kvs : [(Symbol, V)], i : Nat, keep : (Symbol, V) -> Bool, acc : [(Symbol, V)]) : [(Symbol, V)] {
+    if (i >= kvs.size()) acc
+    else filterKvs(kvs, i + 1, keep, if (keep(kvs[i].0, kvs[i].1)) prim "arrayPushBack" (acc, kvs[i]) else acc)
+  };
+
+  func filterAt<V>(old : Pointer<Node<V>>, name : Symbol, path : Text, keep : (Symbol, V) -> Bool) : (Pointer<Node<V>>, Nat) {
+    let (contents, n) = switch (@ old) {
+      case (#leaf(_, kvs)) {
+        let kvs2 = filterKvs(kvs, 0, keep, []);
+        (#leaf(kvs2.size(), kvs2), kvs2.size())
+      };
+      case (#branch(_, l, r)) {
+        let (l2, nl) = filterAt(l, name, path # "0", keep);
+        let (r2, nr) = filterAt(r, name, path # "1", keep);
+        (#branch(nl + nr, l2, r2), nl + nr)
+      };
+    };
+    let s = nodeName(name, path);
+    (s := contents, n)
+  };
+
+  /// The bindings of `m` that `keep` keeps, a new version named `name`, every path as in `m` (none shortened): a cell
+  /// for each of `m`'s.
+  public func filter<V>(m : T<V>, name : Symbol, keep : (Symbol, V) -> Bool) : T<V> {
+    { name; depth = m.depth; root = (filterAt(m.root, name, "/", keep)).0 }
+  };
+
+  // ---- tests (adapton-ml's test/test_adapton.ml, "hash tries")
+
+  func key(i : Nat) : Symbol { text("k" # prim "natToText" i) };
+
+  func levelsAt<V>(node : Pointer<Node<V>>, k : Symbol, i : Nat) : Nat {
+    switch ((prim "adaptonPeek" node)!) {
+      case (#leaf(_, _)) i;
+      case (#branch(_, l, r)) levelsAt(if (bit(k, i) == 0) l else r, k, i + 1);
+    }
+  };
+
+  #[test]
+  public func testDepthFor() {
+    let d = depthFor(1000);
+    assert (1000 <= 2 * pow2(d) and 1000 > pow2(d));
+    assert (depthForFrom(d, 1100) == d and depthForFrom(d, 600) == d);
+    assert (depthForFrom(d, 100000) > d);
+    assert (depthForFrom(d, 10) < d);
+  };
+
+  #[test]
+  public func testPaths() {
+    // a symbol's hash is SipHash-1-3 of its printed form: the text symbol and the identifier print alike
+    assert (hash(text("a0")) == hash(`a0));
+    // as adapton-ml's: its history puts `a0`'s binding in `ctx-a0(/001)`
+    assert (pathOf(text("a0"), 3) == "/001");
+  };
+
+  #[test]
+  public func testAddFindRemoveSize() {
+    A.reset();
+    var m = empty(`m, 4);
+    var i = 0;
+    while (i < 40) {
+      m := add(m, `v(i), key(i), i);
+      i += 1;
+    };
+    assert (size(m) == 40);
+    i := 0;
+    while (i < 40) {
+      assert (find(m, key(i)) == ?i);
+      i += 1;
+    };
+    assert (find(m, key(99)) == null);
+    let m2 = add(m, `w, key(3), 300);
+    assert (find(m2, key(3)) == ?300);
+    assert (find(m, key(3)) == ?3);
+    assert (size(m2) == 40);
+    let m3 = remove(m2, `x, key(3));
+    assert (find(m3, key(3)) == null);
+    assert (size(m3) == 39);
+    assert (bindings(m3).size() == 39);
+  };
+
+  #[test]
+  public func testShapeIsTheKeys() {
+    A.reset();
+    var a = empty(`a, 5);
+    var b = empty(`b, 5);
+    var i = 0;
+    while (i < 100) {
+      a := add(a, `a(key(i)), key(i), i);
+      b := add(b, `b(key(99 - i)), key(99 - i), 99 - i);
+      i += 1;
+    };
+    assert (bindings(a) == bindings(b));
+  };
+
+  #[test]
+  public func testNoOperationShortensAPath() {
+    A.reset();
+    var m = empty(`m, 6);
+    var i = 0;
+    while (i < 40) {
+      m := add(m, `v(key(i)), key(i), i);
+      i += 1;
+    };
+    let f = filter(m, `f, func (k : Symbol, _v : Nat) : Bool { k == key(7) });
+    let r = remove(f, `r, key(7));
+    assert (find(f, key(7)) == ?7 and find(f, key(8)) == null);
+    for (t in [f, r].vals()) {
+      for (j in [7, 8, 30].vals()) { assert (levelsAt(t.root, key(j), 0) == 6) };
+    };
+    assert (find(r, key(7)) == null and bindings(r).size() == 0);
+    assert (size(m) == 40 and size(f) == 1 and size(r) == 0);
+  };
+
+  func reevaluations() : Nat { @(`adapton(`counts)(`reevaluations)) };
+
+  func chain(n : Nat, changed : Nat, depth : Nat) : T<Nat> {
+    var m = empty(`m, depth);
+    var i = 0;
+    while (i < n) {
+      m := add(m, `v(key(i)), key(i), if (i == changed) 1000 + i else i);
+      i += 1;
+    };
+    m
+  };
+
+  func looks(m : T<Nat>, n : Nat, i : Nat, acc : [?Nat]) : [?Nat] {
+    if (i >= n) acc
+    else {
+      let k = key(i);
+      let s = `look(k);
+      looks(m, n, i + 1, prim "arrayPushBack" (acc, force (s := thunk { find(m, k) })))
+    }
+  };
+
+  #[test]
+  public func testOneValueChangedReRunsItsLookupAlone() {
+    // a chain of versions, one key each, every key looked up in the last by a thunk of its own; one value changed,
+    // and only that key's lookup re-runs: the projected gets of the others see nothing change
+    A.reset();
+    let n = 40;
+    let d = depthFor(n);
+    let before = looks(chain(n, 999, d), n, 0, []);
+    let r0 = reevaluations();
+    let after = looks(chain(n, 12, d), n, 0, []);
+    assert (after[12] == ?1012 and before[12] == ?12);
+    assert (reevaluations() - r0 == 1);
+  };
+
+  #[test]
+  public func testSizeReaderSignaledOnlyWhenTheCountChanges() {
+    A.reset();
+    var base = empty(`m, 4);
+    var i = 0;
+    while (i < 20) {
+      base := add(base, `v(key(i)), key(i), i);
+      i += 1;
+    };
+    // the last version, made again under its own name, then read by a thunk
+    let m = add(base, `last, key(3), 300);
+    let sized = `size := thunk { size(m) };
+    assert ((force sized) == 20);
+    let r0 = reevaluations();
+    let _ = add(base, `last, key(3), 301);
+    assert ((force sized) == 20);
+    assert (reevaluations() == r0); // a value changed: the size's reader is not re-run
+    let _ = add(base, `last, key(99), 1);
+    assert ((force sized) == 21);
+    assert (reevaluations() == r0 + 1); // a key added: it is
+  };
+}

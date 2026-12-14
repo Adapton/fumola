@@ -334,6 +334,9 @@ pub enum Action {
     Force(ThunkBody, Value_),
     Put(Value_),
     Get(Value_),
+    /// A projected get (`getAt`; `proj`): the part of the cell's contents it read, and the projection that took it.
+    /// Signaling and repair compare only that part (adapton-ml's `Get (seen, p)` with a projection).
+    GetAt(Value_, Value_),
 }
 
 use std::ops::Add;
@@ -1076,7 +1079,7 @@ impl GraphicalState {
         // tests/repair_after_reallocation.rs), the case ^ticket(1048)'s allocation edges are for.
         let root = Self::root_node();
         let observed = |edge: &Edge| match &edge.action {
-            Action::Get(_) | Action::Force(..) | Action::ForceBegin(_) => true,
+            Action::Get(_) | Action::GetAt(..) | Action::Force(..) | Action::ForceBegin(_) => true,
             Action::Put(_) => edge.source != root,
         };
         let has_readers = self
@@ -1118,12 +1121,17 @@ impl GraphicalState {
                     // no re-check)
                     Action::Put(allocated) => !forces_only && allocated != new_value && edge.source != Self::root_node(),
                     Action::Get(seen) => !forces_only && seen != new_value, // misaligned(Space, v)
+                    // a projected get: misaligned only when the part it read differs (or the new contents have no such
+                    // part)
+                    Action::GetAt(seen, proj) => {
+                        !forces_only && super::proj::apply(proj, new_value).as_ref() != Some(seen)
+                    }
                     Action::Force(..) | Action::ForceBegin(_) => true, // both patterns match a force
                 };
                 if !misaligned {
                     continue;
                 }
-                if elog_on() { eprintln!("  signal edge {:?} {} -> {:?} from {:?}", id.0, match &edge.action { Action::Get(_) => "get", Action::Force(..) => "force", Action::ForceBegin(_) => "forcebegin", Action::Put(_) => "put" }, edge.target.0, edge.source.0); }
+                if elog_on() { eprintln!("  signal edge {:?} {} -> {:?} from {:?}", id.0, match &edge.action { Action::Get(_) | Action::GetAt(..) => "get", Action::Force(..) => "force", Action::ForceBegin(_) => "forcebegin", Action::Put(_) => "put" }, edge.target.0, edge.source.0); }
                 self.set_status(id, Align::Signaled); // DT-cleanIntoDirty ...
                 counts.edges_signaled += 1;
                 // ... whose recursive premise dirties the `forces` into the edge's source.
@@ -1310,6 +1318,15 @@ impl CacheState for GraphicalState {
         let edge_id = self.new_edge_to_pointer(Action::Get(value.clone()), pointer, None)?;
         self.extend_history_with_event(Event::AddEdge(edge_id));
         Ok(value)
+    }
+    fn get_pointer_at(&mut self, pointer: Pointer, proj: Value_) -> Res<Value_> {
+        self.meta_time.incr();
+        let (_, node) = self.get_node(&pointer)?;
+        let value = node.get_value()?;
+        let part = super::proj::apply(&proj, &value).ok_or(Error::TypeMismatch(line!()))?;
+        let edge_id = self.new_edge_to_pointer(Action::GetAt(part.clone(), proj), pointer, None)?;
+        self.extend_history_with_event(Event::AddEdge(edge_id));
+        Ok(part)
     }
     fn navigate_begin(&mut self, nav: Navigation, symbol: Symbol_) -> Res<()> {
         self.push_stack(FrameKind::Navigation(nav.clone()));
@@ -1530,6 +1547,20 @@ impl CacheState for GraphicalState {
                         rf.index += 1;
                     } else {
                         rf.misaligned = true; // CT-misaligned
+                    }
+                }
+                Action::GetAt(seen, proj) => {
+                    // the same, comparing only the part the get read
+                    let current = {
+                        let (_, target) = self.get_node(&edge.target.0)?;
+                        target.get_value()?
+                    };
+                    if super::proj::apply(&proj, &current).as_ref() == Some(&seen) {
+                        self.set_status(&edge_id, Align::Aligned);
+                        counts.edges_aligned += 1;
+                        rf.index += 1;
+                    } else {
+                        rf.misaligned = true;
                     }
                 }
                 Action::Force(_, seen) => {

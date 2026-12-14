@@ -1,0 +1,234 @@
+import A "../system/adapton";
+
+/// Loops as level trees: a sequence of steps, each with a symbol, expanded into a balanced tree of thunks whose shape
+/// the symbols' levels determine, as a level tree's (`levelTree.fumola`; Pugh and Teitelbaum, POPL 1989). A change to
+/// one step is then repaired along its own path to the root, O(log n) thunks, not by walking every step again.
+///
+///    A port of adapton-ml's `Loop` (Adapton/adapton-ml#3, `src/loop.ml`), thunk for thunk, so that the same program
+/// makes the same graph in Fumola as there (Adapton/adapton-consensus, the `typecheck` experiment).
+///
+///    A loop passes a value from each step to the next, as a fold does, by destination passing: step `i` reads the
+/// value before it from a cell (the previous step's destination, or the initial value's), and writes its own into a
+/// cell named by its symbol. It returns nothing, so no edge depends on a step's result: what a later step depends on is
+/// its get of that cell, which signals only when the value written really changed. The tree's thunks force their left
+/// subtree, their own chunk, then their right subtree, so the steps run in order.
+///
+///    Chunks: with `k`, a new chunk starts at each step whose symbol has whole level `k` or above (as the merge sort's
+/// chunks are cut), about `2^k` steps each. A chunk is one thunk that runs its steps in order, each still writing its
+/// own destination, and the tree is over the chunks. `k = 0`: every step its own chunk.
+///
+///    Names, within the loop's name `n`, for a chunk whose first step has symbol `s`: its thunk `n(s-step)`, its tree
+/// node `n(s-node)`; for each step with symbol `s`, its destination `n(s-value)`; the initial value's cell `n(init)`.
+///
+///    Each thunk holds only what its body names (Fumola's closures capture their free variables): a chunk the step
+/// function, the cell before it and its steps; a tree node its two subtrees and its chunk. So, as adapton-ml's thunks
+/// (a top-level function and its argument), a thunk is the same across a re-run when these are. The step function
+/// should be a module's function, so that it is the same value each time.
+module {
+
+  public type Loop<X, S> = {
+    name : Symbol;
+    symbols : [Symbol];
+    inputs : [X]; // each step's input, as last given
+    values : [Pointer<S>]; // each step's destination
+    init : Pointer<S>;
+    chunks : [(Nat, Nat)]; // each chunk's steps, [first, last + 1)
+    chunkOf : [Nat]; // each step's chunk
+    root : ?Pointer<Thunk<()>>; // the tree; none for no steps
+    f : (Pointer<S>, Symbol, X) -> S;
+  };
+
+  public func stepName(name : Symbol, s : Symbol) : Symbol { name(s-`step) };
+  public func valueName(name : Symbol, s : Symbol) : Symbol { name(s-`value) };
+  public func nodeName(name : Symbol, s : Symbol) : Symbol { name(s-`node) };
+
+  /// One whole level in `symbolLevel`'s units.
+  public let levelUnit = 262144;
+
+  public func level(s : Symbol) : Nat { prim "symbolLevel" s };
+  public func wholeLevel(s : Symbol) : Nat { level(s) / levelUnit };
+
+  // a chunk: each of its steps in order, its value from the one before, written to its destination
+  func runSteps<X, S>(f : (Pointer<S>, Symbol, X) -> S, before : Pointer<S>, steps : [(Symbol, X, Pointer<S>)], i : Nat) {
+    if (i < steps.size()) {
+      let (s, x, dest) = steps[i];
+      let v = f(before, s, x);
+      dest := v;
+      runSteps(f, dest, steps, i + 1)
+    }
+  };
+
+  public func runChunk<X, S>(f : (Pointer<S>, Symbol, X) -> S, before : Pointer<S>, steps : [(Symbol, X, Pointer<S>)]) {
+    runSteps(f, before, steps, 0)
+  };
+
+  // a tree node: its left subtree, its chunk, its right subtree, in that order
+  public func runNode(l : ?Pointer<Thunk<()>>, chunk : Pointer<Thunk<()>>, r : ?Pointer<Thunk<()>>) {
+    switch l { case (?t) { let _ = force t }; case null {} };
+    let _ = force chunk;
+    switch r { case (?t) { let _ = force t }; case null {} };
+  };
+
+  func chunkSteps<X, S>(lp : Loop<X, S>, first : Nat, stop : Nat, acc : [(Symbol, X, Pointer<S>)]) : [(Symbol, X, Pointer<S>)] {
+    if (first >= stop) acc
+    else chunkSteps(lp, first + 1, stop, prim "arrayPushBack" (acc, (lp.symbols[first], lp.inputs[first], lp.values[first])))
+  };
+
+  func chunkThunk<X, S>(lp : Loop<X, S>, c : Nat) : Pointer<Thunk<()>> {
+    let (first, stop) = lp.chunks[c];
+    let f = lp.f;
+    let before = if (first == 0) lp.init else lp.values[first - 1];
+    let steps = chunkSteps(lp, first, stop, []);
+    let name = stepName(lp.name, lp.symbols[first]);
+    name := thunk { runChunk(f, before, steps) }
+  };
+
+  // in a range of chunks, the one whose first symbol has the highest level (the first, on a tie)
+  func splitAt<X, S>(lp : Loop<X, S>, c : Nat, hi : Nat, best : Nat) : Nat {
+    if (c >= hi) best
+    else splitAt(lp, c + 1, hi, if (level(lp.symbols[lp.chunks[c].0]) > level(lp.symbols[lp.chunks[best].0])) c else best)
+  };
+
+  // the tree over chunks [lo, hi): the left subtree's thunks made first, then the right's, then the node's own
+  func tree<X, S>(lp : Loop<X, S>, thunks : [Pointer<Thunk<()>>], lo : Nat, hi : Nat) : ?Pointer<Thunk<()>> {
+    if (lo >= hi) null
+    else {
+      let c = splitAt(lp, lo + 1, hi, lo);
+      let l = tree(lp, thunks, lo, c);
+      let r = tree(lp, thunks, c + 1, hi);
+      let chunk = thunks[c];
+      let name = nodeName(lp.name, lp.symbols[lp.chunks[c].0]);
+      ?(name := thunk { runNode(l, chunk, r) })
+    }
+  };
+
+  func starts(symbols : [Symbol], k : Nat, i : Nat, acc : [Nat]) : [Nat] {
+    if (i >= symbols.size()) acc
+    else starts(symbols, k, i + 1, if (i == 0 or wholeLevel(symbols[i]) >= k) prim "arrayPushBack" (acc, i) else acc)
+  };
+
+  func chunksOf(st : [Nat], n : Nat, c : Nat, acc : [(Nat, Nat)]) : [(Nat, Nat)] {
+    if (c >= st.size()) acc
+    else chunksOf(st, n, c + 1, prim "arrayPushBack" (acc, (st[c], if (c + 1 < st.size()) st[c + 1] else n)))
+  };
+
+  func chunkOfEach(chunks : [(Nat, Nat)], c : Nat, acc : [Nat]) : [Nat] {
+    if (c >= chunks.size()) acc
+    else chunkOfEach(chunks, c + 1, fill(acc, c, chunks[c].1 - chunks[c].0))
+  };
+
+  func fill(acc : [Nat], c : Nat, n : Nat) : [Nat] {
+    if (n == 0) acc else fill(prim "arrayPushBack" (acc, c), c, n - 1)
+  };
+
+  func chunkThunks<X, S>(lp : Loop<X, S>, c : Nat, acc : [Pointer<Thunk<()>>]) : [Pointer<Thunk<()>>] {
+    if (c >= lp.chunks.size()) acc else chunkThunks(lp, c + 1, prim "arrayPushBack" (acc, chunkThunk(lp, c)))
+  };
+
+  func pointersOf(name : Symbol, symbols : [Symbol], i : Nat, acc : [Pointer<Any>]) : [Pointer<Any>] {
+    if (i >= symbols.size()) acc
+    else pointersOf(name, symbols, i + 1, prim "arrayPushBack" (acc, A.pointer(valueName(name, symbols[i]))))
+  };
+
+  func firsts<X>(items : [(Symbol, X)], i : Nat, acc : [Symbol]) : [Symbol] {
+    if (i >= items.size()) acc else firsts(items, i + 1, prim "arrayPushBack" (acc, items[i].0))
+  };
+
+  func seconds<X>(items : [(Symbol, X)], i : Nat, acc : [X]) : [X] {
+    if (i >= items.size()) acc else seconds(items, i + 1, prim "arrayPushBack" (acc, items[i].1))
+  };
+
+  /// The loop named `name` over `items`, each a step's symbol and input, from the initial value `init`, step `i`
+  /// computing `f(before, s, x)` from the cell `before` holding the value before it; chunked at whole level `k` (0: a
+  /// chunk a step). It puts the initial value's cell and every chunk's and tree node's thunk; nothing runs until `run`.
+  public func make<X, S>(name : Symbol, k : Nat, items : [(Symbol, X)], init : S, f : (Pointer<S>, Symbol, X) -> S) : Loop<X, S> {
+    let n = items.size();
+    let symbols = firsts(items, 0, []);
+    let inputs = seconds(items, 0, []);
+    let values = pointersOf(name, symbols, 0, []);
+    let initName = name(`init);
+    let initCell = initName := init;
+    let chunks = chunksOf(starts(symbols, k, 0, []), n, 0, []);
+    let chunkOf = chunkOfEach(chunks, 0, []);
+    let lp0 = { name; symbols; inputs; values; init = initCell; chunks; chunkOf; root = null; f };
+    let thunks = chunkThunks(lp0, 0, []);
+    { name; symbols; inputs; values; init = initCell; chunks; chunkOf; root = tree(lp0, thunks, 0, chunks.size()); f }
+  };
+
+  /// Bring the loop up to date (the first time, run every step in order; after a change, repair the paths the change
+  /// marked) and return the last value.
+  public func run<X, S>(lp : Loop<X, S>) : S {
+    switch (lp.root) { case (?t) { let _ = force t }; case null {} };
+    let n = lp.values.size();
+    @(if (n == 0) lp.init else lp.values[n - 1])
+  };
+
+  func replaced<X>(a : [X], i : Nat, x : X, j : Nat, acc : [X]) : [X] {
+    if (j >= a.size()) acc else replaced(a, i, x, j + 1, prim "arrayPushBack" (acc, if (j == i) x else a[j]))
+  };
+
+  /// The loop with step `i` given a new input: its chunk's thunk is put again, so `run` then repairs from it (its whole
+  /// chunk re-runs).
+  public func replace<X, S>(lp : Loop<X, S>, i : Nat, x : X) : Loop<X, S> {
+    let lp2 = { name = lp.name; symbols = lp.symbols; inputs = replaced(lp.inputs, i, x, 0, []); values = lp.values;
+                init = lp.init; chunks = lp.chunks; chunkOf = lp.chunkOf; root = lp.root; f = lp.f };
+    let _ = chunkThunk(lp2, lp.chunkOf[i]);
+    lp2
+  };
+
+  /// The cell holding the value after step `i`.
+  public func valueAfter<X, S>(lp : Loop<X, S>, i : Nat) : Pointer<S> { lp.values[i] };
+
+  /// The number of chunks.
+  public func chunkCount<X, S>(lp : Loop<X, S>) : Nat { lp.chunks.size() };
+
+  // ---- tests (adapton-ml's test/test_adapton.ml, "loops as level trees")
+
+  public func addStep(before : Pointer<Nat>, _s : Symbol, x : Nat) : Nat { (@ before) + x };
+  public func parityStep(before : Pointer<Nat>, _s : Symbol, x : Nat) : Nat { ((@ before) + x) % 2 };
+
+  func itemsTo(n : Nat, i : Nat, acc : [(Symbol, Nat)]) : [(Symbol, Nat)] {
+    if (i >= n) acc else itemsTo(n, i + 1, prim "arrayPushBack" (acc, (prim "symbolOfText" ("s" # prim "natToText" i), i)))
+  };
+
+  func reevaluations() : Nat { @(`adapton(`counts)(`reevaluations)) };
+
+  #[test]
+  public func testRunningSums() {
+    A.reset();
+    let n = 200;
+    let lp = make(`sums, 0, itemsTo(n, 0, []), 0, addStep);
+    assert (run(lp) == n * (n - 1) / 2);
+    let before = reevaluations();
+    let lp2 = replace(lp, 150, 0);
+    assert (run(lp2) == n * (n - 1) / 2 - 150);
+    // every step after 150 re-ran, none before (step 150's own chunk is a new thunk, run as a miss, not a
+    // re-evaluation); the tree's nodes return () and re-run none
+    let rerun = reevaluations() - before;
+    assert (rerun == n - 151);
+  };
+
+  #[test]
+  public func testChunked() {
+    A.reset();
+    let n = 200;
+    let lp = make(`chunky, 3, itemsTo(n, 0, []), 0, addStep);
+    assert (run(lp) == n * (n - 1) / 2);
+    assert (chunkCount(lp) > n / 20 and chunkCount(lp) < n / 4);
+    let lp2 = replace(lp, 150, 0);
+    assert (run(lp2) == n * (n - 1) / 2 - 150);
+  };
+
+  #[test]
+  public func testUnchangedValueStopsTheRepair() {
+    A.reset();
+    let n = 200;
+    let lp = make(`parity, 0, itemsTo(n, 0, []), 0, parityStep);
+    let first = run(lp);
+    let before = reevaluations();
+    let lp2 = replace(lp, 70, 72);
+    assert (run(lp2) == first);
+    // the step's chunk and a path of the tree, not the steps after it
+    assert (reevaluations() - before < 20);
+  };
+}

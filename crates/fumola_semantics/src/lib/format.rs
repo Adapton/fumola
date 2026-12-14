@@ -347,6 +347,9 @@ impl ToDoc for PrimFunction {
             PrimFunction::ReifyCore => str("\"reifyCore\""),
             PrimFunction::ReflectCore => str("\"reflectCore\""),
             PrimFunction::SymbolHash => str("\"symbolHash\""),
+            PrimFunction::SymbolPrintHash => str("\"symbolPrintHash\""),
+            PrimFunction::SymbolOfText => str("\"symbolOfText\""),
+            PrimFunction::AdaptonGetAt => str("\"adaptonGetAt\""),
         }
     }
 }
