@@ -1,6 +1,6 @@
 [package]
 name = "fumola_syntax"
-version = "0.0.311"
+version = "0.0.312"
 authors = ["Matthew Hammer", "Ryan Vandersmith"]
 edition = "2021"
 license = "Apache-2.0"

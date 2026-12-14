@@ -1,6 +1,6 @@
 [package]
 name = "fumola"
-version = "0.0.311"
+version = "0.0.312"
 authors = ["Matthew Hammer", "Ryan Vandersmith"]
 edition = "2021"
 # (fumola-eval, the interpreter that also builds for wasm32-wasip1, is the second binary; `cargo run` means fumola)
@@ -19,9 +19,9 @@ incremental = true
 debug = true
 
 [dependencies]
-fumola_syntax = { version = "0.0.311", path = "../fumola_syntax" }
-fumola_semantics = { version = "0.0.311", path = "../fumola_semantics" }
-fumola_parser = { version = "0.0.311", path = "../fumola_parser" }
+fumola_syntax = { version = "0.0.312", path = "../fumola_syntax" }
+fumola_semantics = { version = "0.0.312", path = "../fumola_semantics" }
+fumola_parser = { version = "0.0.312", path = "../fumola_parser" }
 lalrpop = { version = "0.22.2", features = ["lexer"] }
 lalrpop-util = { version = "0.22.2", features = ["lexer"] }
 regex = "1.6.0"
