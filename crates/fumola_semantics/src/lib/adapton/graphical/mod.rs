@@ -612,11 +612,9 @@ impl GraphicalState {
         Ok(())
     }
     fn push_stack(&mut self, frame_kind: FrameKind) {
-        let saved_trace = self.trace.clone(); // to do -- do a move.
-        self.trace = vector!();
         self.stack.push_back(Frame {
             kind: frame_kind,
-            trace: saved_trace,
+            trace: std::mem::take(&mut self.trace),
             meta_time: self.meta_time.clone(),
             ambient_space: self.space.clone(),
             ambient_time: self.time.clone(),
