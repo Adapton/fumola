@@ -346,6 +346,20 @@ pub enum Action {
 
 use std::ops::Add;
 
+impl Action {
+    /// Whether what a put or a get recorded is what a cell holding `contents` holds: Nominal Adapton's
+    /// `consistent-action`. An allocation recorded the whole contents, and so did a get; a projected get recorded
+    /// only the part it read, and is inconsistent when the contents have no such part. A force observes a result,
+    /// not a cell's contents, so it is never asked this.
+    fn holds_of(&self, contents: &Value_) -> bool {
+        match self {
+            Action::Put(recorded) | Action::Get(recorded) => recorded == contents,
+            Action::GetAt(part, proj) => super::proj::apply(proj, contents).as_ref() == Some(part),
+            Action::Force(..) | Action::ForceBegin(_) => false,
+        }
+    }
+}
+
 impl EdgeId {
     pub fn next(&self) -> Self {
         EdgeId(self.0.clone().add(BigUint::from(1u64)))
@@ -1128,14 +1142,9 @@ impl GraphicalState {
                     // report 92's sort lost elements after kept, queried removals (n 300, K 3; n 3000, K 4, #all).
                     // (only a thunk's allocation: the top level caches nothing, so an editor's own allocation edges need
                     // no re-check)
-                    Action::Put(allocated) => !forces_only && allocated != new_value && edge.source != Self::root_node(),
-                    Action::Get(seen) => !forces_only && seen != new_value, // misaligned(Space, v)
-                    // a projected get: misaligned only when the part it read differs (or the new contents have no such
-                    // part)
-                    Action::GetAt(seen, proj) => {
-                        !forces_only && super::proj::apply(proj, new_value).as_ref() != Some(seen)
-                    }
+                    Action::Put(_) if edge.source == root => false,
                     Action::Force(..) | Action::ForceBegin(_) => true, // both patterns match a force
+                    put_or_get => !forces_only && !put_or_get.holds_of(new_value), // misaligned(Space, v)
                 };
                 if !misaligned {
                     continue;
@@ -1536,57 +1545,27 @@ impl CacheState for GraphicalState {
                 continue;
             }
             match edge.action.clone() {
-                // Nominal Adapton's consistent-action for an allocation: what it allocated is what the name holds now
-                Action::Put(allocated) => {
-                    let current = {
-                        let (_, target) = self.get_node(&edge.target.0)?;
-                        target.get_value()?
-                    };
-                    if current == allocated {
-                        self.set_status(&edge_id, Align::Aligned);
-                        counts.edges_aligned += 1;
-                        rf.index += 1;
-                    } else {
-                        rf.misaligned = true;
-                    }
-                }
-                Action::Get(seen) => {
-                    // The recipe's `CT-dirtyIntoClean` asks `clean(qq)` of the target first and
-                    // has no rule for a non-thunk `qq`; this is that rule: nothing to do.
-                    let current = {
-                        let (_, target) = self.get_node(&edge.target.0)?;
-                        target.get_value()?
-                    };
-                    if current == seen {
-                        self.set_status(&edge_id, Align::Aligned); // line 12 equal: CT-dirtyIntoClean
-                        counts.edges_aligned += 1;
-                        rf.index += 1;
-                    } else {
-                        rf.misaligned = true; // CT-misaligned
-                    }
-                }
-                Action::GetAt(seen, proj) => {
-                    // the same, comparing only the part the get read
-                    let current = {
-                        let (_, target) = self.get_node(&edge.target.0)?;
-                        target.get_value()?
-                    };
-                    if super::proj::apply(&proj, &current).as_ref() == Some(&seen) {
-                        self.set_status(&edge_id, Align::Aligned);
-                        counts.edges_aligned += 1;
-                        rf.index += 1;
-                    } else {
-                        rf.misaligned = true;
-                    }
-                }
+                // A force edge needs its target brought up to date before the comparison, and that may run Fumola
+                // code: pause, and let the VM force it.
                 Action::Force(_, seen) => {
                     rf.awaiting = Some((edge_id, seen));
                     self.replace_repair_frame(rf);
                     return Ok(RepairStep::Force(edge.target.0));
                 }
-                Action::ForceBegin(_) => {
-                    // A force that never completed recorded no value to compare against.
-                    rf.misaligned = true;
+                // A force that never completed recorded no value to compare against.
+                Action::ForceBegin(_) => rf.misaligned = true,
+                // A put or a get targets a cell, so there is nothing to bring up to date first (the recipe's
+                // `CT-dirtyIntoClean` asks `clean(qq)` of the target and has no rule for a non-thunk `qq`; this is
+                // that rule). Only the comparison of line 12 remains: `consistent-action`.
+                action => {
+                    let current = self.get_node(&edge.target.0)?.1.get_value()?;
+                    if action.holds_of(&current) {
+                        self.set_status(&edge_id, Align::Aligned); // CT-dirtyIntoClean
+                        counts.edges_aligned += 1;
+                        rf.index += 1;
+                    } else {
+                        rf.misaligned = true; // CT-misaligned
+                    }
                 }
             }
         }
