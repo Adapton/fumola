@@ -505,8 +505,7 @@ module {
         return outputs
     };
 
-    // (^ticket(1007), Matthew 2026-12-10: the browser's examples with chunking and larger inputs) the chunked merge sort
-    // of report 87: the input a level tree over chunks cut by the elements' symbols (Seq.chunkInput, level k), each chunk
+    // The chunked merge sort: the input a level tree over chunks cut by the elements' symbols (Seq.chunkInput, level k), each chunk
     // sorted by one call to Rust's sort, the chunks merged as streams, and the output a level tree too, so demanding it
     // is incremental. `removed`, when given, takes that element out before the sort, as an edit would. The answer is the
     // number of cells in the sorted output, which the caller can check. Run twice in one session, with one constant of
@@ -524,7 +523,7 @@ module {
         let _ = force out_;
         Seq.chunkStreamCells(force (force sorted_), 0)
     };
-    // (^ticket(1008), ^report(88): the merge function's cost as an axis) the chunked sort of elements made from the input's
+    // The merge function's cost as an axis: the chunked sort of elements made from the input's
     // values by `mk`, ordered by a comparator written here, `le`: Seq.chunkTreeSortBy_ sorts each chunk and merges by it
     public func chunkedSortWith<X>(seed : Nat, size : Nat, k : Nat, removed : ?Nat, mk : Nat -> X, le : (X, X) -> Bool) : Nat {
         Seq.setStickyLevel(k + 3);
@@ -573,7 +572,7 @@ module {
     public func chunkedSort1000() : Nat { chunkedSort(10, 1000, 6, null) };
     public func chunkedSort10000() : Nat { chunkedSort(10, 10000, 9, null) };
     public func chunkedRemove10000() : Nat { chunkedSort(10, 10000, 9, ?4321) };
-    // (Matthew 2026-12-10: "examples for each setting of c") the same callers for each comparator, cheapest to dearest
+    // the same callers for each comparator, cheapest to dearest
     public func chunkedSortNat1000() : Nat { chunkedSortWith(10, 1000, 6, null, natOf, natLe) };
     public func chunkedSortNat10000() : Nat { chunkedSortWith(10, 10000, 9, null, natOf, natLe) };
     public func chunkedRemoveNat10000() : Nat { chunkedSortWith(10, 10000, 9, ?4321, natOf, natLe) };

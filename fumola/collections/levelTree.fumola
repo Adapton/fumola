@@ -869,8 +869,8 @@ module {
     }
   };
 
-  /// Granularity control, or chunking (^ticket(996); Matthew, 2026-12-07: "the challenge for this approach is getting coarse
-  /// grained DCGs to be stable for small changes"; "the chunks represent decisions about coarse vs fine-grained DCGs").
+  /// Granularity control, or chunking: the chunks are the decision between a coarse and a fine-grained DCG, and the
+  /// challenge is keeping a coarse-grained DCG stable under small changes.
   ///
   ///    `reduce_`, but a subtree whose gaps are all below level `k` is one chunk: no binary node below it gets a cell of its
   /// own, and its elements are handed to `chunk` together, in order. A level tree is a treap over its gaps, so a subtree's
@@ -935,7 +935,7 @@ module {
     }
   };
 
-  /// `lazyMergeSort_` with chunks of level below `k` (^ticket(996)): inductive or cartesian, as the strategy cell says.
+  /// `lazyMergeSort_` with chunks of level below `k`: inductive or cartesian, as the strategy cell says.
   /// Written apart from `lazyMergeSort_` so that its thunks, which close over `k`, are none of that program's.
   public func chunkedMergeSort_<X>(t : ?SeqTree_<X>, k : Nat) : LazyList_<X> {
     let nilList = `(nilList) := thunk { null };
@@ -961,7 +961,7 @@ module {
     }
   };
 
-  /// A sorted stream in chunks (^ticket(996), the second half): each cell holds a sorted run, as an array of (element,
+  /// A sorted stream in chunks: each cell holds a sorted run, as an array of (element,
   /// symbol), named by its first symbol, and one continuation for the rest. A stream of n elements in chunks of about 2^K
   /// is about n / 2^K cells, not n.
   public type ChunkCell<X> = {
@@ -1031,7 +1031,7 @@ module {
     }
   };
 
-  /// (^ticket(1008), ^report(88): the merge function's cost as an axis) the chunked sort with a comparator written in
+  /// The chunked sort with a comparator written in
   /// Fumola, `le(a, b)` when a may come before b: inside each chunk a merge sort in Fumola by `le` (Rust's arraySort
   /// orders values by their built-in order only, and calls nothing back), and every merge above the chunks by `le`.
   /// Ties keep the stable merge's order (arraySort breaks them by symbol). Inductive naming only, as the bench uses.
@@ -1097,7 +1097,7 @@ module {
     }
   };
 
-  /// mergeSort over chunk streams (^ticket(996), the second half): leaf chunks below level `k` sorted in one step, as in
+  /// mergeSort over chunk streams: leaf chunks below level `k` sorted in one step, as in
   /// `chunkedMergeSort_`, and every merge above them a chunk at a time, inductive or cartesian as the strategy cell says.
   public func chunkStreamSort_<X>(t : ?SeqTree_<X>, k : Nat) : ChunkList_<X> {
     let nil = `(nilChunks) := thunk { null };
@@ -1121,9 +1121,8 @@ module {
     }
   };
 
-  /// The sorted chunk stream as a level tree (Matthew, 2026-12-09: "we should be building an output level tree (from the
-  /// sorted lazy list coming out of mergesort) and demand that tree's rebuilding --- so that demanding is incremental
-  /// too"). `fromList`'s construction over the stream's cells: each cell a leaf (its chunk, named by its first symbol),
+  /// The sorted chunk stream as a level tree, the output, so that demanding the sort is incremental too.
+  /// `fromList`'s construction over the stream's cells: each cell a leaf (its chunk, named by its first symbol),
   /// each node a named thunk, so after an edit only the nodes over the changed cells run again; demanding the root then
   /// costs the edit's path, not a walk of every cell. Called inside a space of its own: its names are the input tree's
   /// symbols too.
@@ -1154,7 +1153,7 @@ module {
       };
     }
   };
-  /// (^ticket(1017), ^report(92): varying demand) The sorted chunk stream as a level tree, as `chunkStreamTree` builds it, but
+  /// The sorted chunk stream as a level tree, as `chunkStreamTree` builds it, but
   /// only up to its first `d` elements: whole cells, so the last cell in may carry the tree past `d`. A cell's `next` is
   /// forced only while fewer than `d` elements are in, so the merges below make only the chunks this prefix needs. Its
   /// nodes are named thunks too (names of their own, apart from the whole tree's): a caller that holds this tree in a
@@ -1189,18 +1188,17 @@ module {
     }
   };
 
-  /// (^report(92); Matthew, 2026-12-12: "let's avoid scanning the output stream linearly"; "use a chunk count ... or better
-  /// still ---- chunk count fraction") the level tree over the sorted stream's first m chunks, m counted in chunks, not
+  /// The level tree over the sorted stream's first m chunks, m counted in chunks, not
   /// elements: a removal changes one chunk's size, which shifted the element count every later step carried (so each
   /// later step missed its memo and ran again, a walk of the whole demanded prefix); the chunk count before a step
   /// changes only where chunks are cut or joined, so each step's memo key holds, and only the steps near the change run
-  /// (^report(92); Matthew, 2026-12-12: "what if we use a symbolic encoding of the demand?"; then "Maybe we should just
-  /// have: #one #all #fraction #count") how much of the sorted output a program asks for, said as what it means, not as a
+  ///
+  /// A demand: how much of the sorted output a program asks for, said as what it means, not as a
   /// count of elements: the first chunk; all of it; a fraction of the chunks; a number of chunks. Each but #all becomes one
   /// chunk count at the top, and the tree's build carries only the chunks it still needs
   public type Demand = { #one; #all; #fraction : Float; #count : Nat };
 
-  /// (Matthew, 2026-12-12: "yes, do this level-based stopping approach") a demand as a level bound: the tree is built
+  /// A demand as a level bound: the tree is built
   /// over the sorted stream until the first chunk whose symbol's level is above the bound, so whether a step stops
   /// depends only on that chunk's own symbol. No step carries a count: each step's memo key holds across edits unless
   /// the symbols themselves change, and nothing outside the graph decides where the prefix ends.
@@ -1306,8 +1304,7 @@ module {
     switch c { case null n; case (?x) chunkStreamCells(force(x.next), n + 1) }
   };
 
-  /// Chunked input (^ticket(996); Matthew, 2026-12-07: "it doesn't make sense to measure graph nodes more until we do chunked
-  /// lists/streams"). An input array cut into chunks by the stream's rule, a new chunk at each element whose symbol starts one
+  /// Chunked input. An input array cut into chunks by the stream's rule, a new chunk at each element whose symbol starts one
   /// at level `k`, as (the chunk's first symbol, its elements): a `List` of these has a cell per chunk, and `fromList` over it
   /// builds a level tree whose leaves are chunks and whose gaps are the chunks' first symbols, all at level `k` or above.
   /// A placeholder (sticky ancestors, `stickyInput`) is a chunk of its own with no elements, which `fromList` makes an empty
@@ -1332,7 +1329,7 @@ module {
   /// A leaf chunk's sort, a thunk of its own named by the chunk, made here so that its closure holds only these three: a
   /// parent made again (its children changed, or the whole sort run again on a new root) finds an unchanged chunk sorted
   /// already. Made inside chunkTreeSort_, its closure held that call's tree too, which a removal of the root changes, so
-  /// every leaf was sorted again (^ticket(996): all 9,999 elements at K=10).
+  /// every leaf was sorted again.
   func leafSorted<X>(name : Symbol, elems : [(Symbol, X)], nil : ChunkList_<X>) : ChunkList<X> {
     force(`chunkSort(name) := thunk { sortedChunkCell(name, elems, nil) })
   };
