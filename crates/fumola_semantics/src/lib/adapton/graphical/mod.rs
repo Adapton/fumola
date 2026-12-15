@@ -1150,6 +1150,13 @@ impl GraphicalState {
         self.extend_history_with_event(Event::SignalingEnd(from));
     }
 
+    /// Whether any live edge of `trace` is signaled: the negation of Nominal Adapton's `all-clean-out`.
+    fn any_signaled(&self, trace: &Vector<EdgeId>) -> bool {
+        trace
+            .iter()
+            .any(|id| self.edges.get(id).map_or(false, |e| e.status == Align::Signaled))
+    }
+
     /// The edge a repair is checking by forcing its target, if the topmost frame is a repair
     /// paused on such a check. A force made on its behalf records no new edge.
     fn repair_awaiting_edge(&self) -> Option<EdgeId> {
@@ -1412,11 +1419,7 @@ impl CacheState for GraphicalState {
                 // no dirty edge to follow. Otherwise the thunk is repaired before its result can
                 // be used (the recipe's `IE-cleanForce`: clean first, then read the cache), and
                 // the VM drives that, one `RepairStep` at a time.
-                let signaled = tc.trace.iter().any(|id| {
-                    self.edges
-                        .get(id)
-                        .map_or(false, |e| e.status == Align::Signaled)
-                });
+                let signaled = self.any_signaled(&tc.trace);
                 if elog_on() { eprintln!("force {:?}: {}", node_id.0, if signaled { "repair" } else { "hit" }); }
                 if !signaled {
                     counts.force_begin_cache_hit += 1;
@@ -1484,7 +1487,7 @@ impl CacheState for GraphicalState {
                 // re-allocated with new contents while it ran, after it had used it -- has a result built on a stale
                 // value: Nominal Adapton's all-clean-out does not hold. Its demand edge stays signaled, so its forcer
                 // sees it (at its own end, or in its repair's walk) instead of taking the value as aligned.
-                if trace.iter().any(|id| self.edges.get(id).map_or(false, |e| e.status == Align::Signaled)) {
+                if self.any_signaled(&trace) {
                     if elog_on() { eprintln!("force end {:?}: dirty at its end; demand edge left signaled", fr.current_node.0); }
                     self.set_status(&edge_id, Align::Signaled);
                 }
@@ -1591,9 +1594,7 @@ impl CacheState for GraphicalState {
         // once: a re-evaluation further along the walk can re-allocate a name with new contents and signal edges this
         // walk had already found aligned (a merge's rest thunk moving between allocators). Then walk again from the
         // start. Without this, report 92's sort kept a stale output chunk after two kept removals (n 200, K 1).
-        if !rf.misaligned
-            && rf.trace.iter().any(|id| self.edges.get(id).map_or(false, |e| e.status == Align::Signaled))
-        {
+        if !rf.misaligned && self.any_signaled(&rf.trace) {
             if elog_on() { eprintln!("repair {:?}: edges signaled again during the walk; walking again", rf.node_id.0); }
             rf.index = 0;
             self.replace_repair_frame(rf);
@@ -1660,7 +1661,7 @@ impl CacheState for GraphicalState {
         // (^ticket(1048)) the target is up to date only if its own trace is all clean now (all-clean-out)
         let target_dirty = match self.edges.get(&edge_id).map(|e| e.target.0.clone()) {
             Some(p) => match self.get_node(&p) {
-                Ok((_, Node::Thunk(t))) => t.trace.iter().any(|id| self.edges.get(id).map_or(false, |e| e.status == Align::Signaled)),
+                Ok((_, Node::Thunk(t))) => self.any_signaled(&t.trace),
                 _ => false,
             },
             None => false,
