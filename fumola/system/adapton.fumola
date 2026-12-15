@@ -83,6 +83,11 @@ module {
             #repairBegin : NodeId;
             #repairEnd : (NodeId, RepairOutcome);
             #edgeAligned : EdgeId;
+            // A timed span begins (`timeBegin`): its label. It takes no meta-time.
+            #timeBegin : Text;
+            // The timed span ends (`timeEnd`): its label, and what the engine counted within it: puts, gets,
+            // forces, misses, re-evaluations, reuses (the consensus standard's version 3). It takes no meta-time.
+            #timeEnd : (Text, [Nat]);
         };
 
         public type RepairOutcome = { #aligned; #reevaluated };
@@ -377,6 +382,32 @@ module {
 
     public func reset() {
         prim "adaptonReset" ();
+    };
+
+    /// A timed span begins (adapton-ml's `Engine.time_begin`): a `timeBegin` event at this place in the history,
+    /// taking no meta-time, so that every implementation times the same span. With no history (FUMOLA_PERF=1), only
+    /// the clock is read.
+    ///
+    ///    The span's end, `timeEnd`, carries what the engine counted within it, as adapton-lean defines each count from
+    /// its derivation's rule instances: puts (a put of new contents or of what the cell held; not a poke), gets (plain
+    /// and projected), forces (the program's own, not those a repair makes to check an edge), misses (a body run for
+    /// want of a result, a repair's included), re-evaluations (a repair that found an input changed), and reuses (a
+    /// force answered from its cached result: a hit with a clean trace, or a repair that realigned every edge).
+    public func timeBegin(span : Text) {
+        prim "adaptonTimeBegin" span
+    };
+
+    /// The innermost open span, named `span`, ends: a `timeEnd` event with its counts. Answers its microseconds.
+    public func timeEnd(span : Text) : Nat {
+        prim "adaptonTimeEnd" span
+    };
+
+    /// `f()` as a timed span.
+    public func timed<X>(span : Text, f : () -> X) : X {
+        timeBegin(span);
+        let x = f();
+        let _ = timeEnd(span);
+        x
     };
 
     /// What the runtime knows about the cell `p` points at, without
@@ -1235,6 +1266,13 @@ module {
                     };
                     case (#edgeAligned(edge_id)) {
                             ", \"type\": \"edgeAligned\", \"edgeId\": " # fromEdgeId(edge_id)
+                    };
+                    case (#timeBegin(span)) {
+                            ", \"type\": \"timeBegin\", \"span\": " # debug_show span
+                    };
+                    case (#timeEnd(span, counts)) {
+                            ", \"type\": \"timeEnd\", \"span\": " # debug_show span #
+                            ", \"counts\": " # fromArray<Nat>(counts, func (n : Nat) : Text { debug_show n })
                     };
                 })
                 # "}"

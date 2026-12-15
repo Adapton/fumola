@@ -202,6 +202,24 @@ pub fn call_prim_function<A: Active>(
             *active.cont() = Cont::Value_(v);
             Ok(Step {})
         }
+        AdaptonTimeBegin => {
+            if let Ok(label) = args.as_ref().into_text_or(()) {
+                active.adapton().time_begin(label.to_string(), clock_micros());
+                *active.cont() = cont_value(Value::Unit);
+                Ok(Step {})
+            } else {
+                type_mismatch!(file!(), line!())
+            }
+        }
+        AdaptonTimeEnd => {
+            if let Ok(label) = args.as_ref().into_text_or(()) {
+                let us = active.adapton().time_end(label.to_string(), clock_micros())?;
+                *active.cont() = cont_value(Value::Nat(us.into()));
+                Ok(Step {})
+            } else {
+                type_mismatch!(file!(), line!())
+            }
+        }
         SymbolHash => {
             if let Ok(symbol) = args.as_ref().into_sym_or(()) {
                 let mut hasher = hash_map::DefaultHasher::new();

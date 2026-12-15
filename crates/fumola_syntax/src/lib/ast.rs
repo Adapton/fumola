@@ -1094,6 +1094,11 @@ pub enum PrimFunction {
     /// A projected get (adapton.fumola's `getAt`): `(pointer, projection)`, the part the projection takes of what the
     /// cell holds, recorded as an edge that depends on that part alone.
     AdaptonGetAt,
+    /// A timed span begins (adapton.fumola's `timeBegin`): its label, a text. A history event, taking no meta-time.
+    AdaptonTimeBegin,
+    /// The innermost timed span, of this label, ends (adapton.fumola's `timeEnd`): its history event carries the counts
+    /// within it; answers its microseconds.
+    AdaptonTimeEnd,
     IntoSymbol,
     WriteFile,
     RustDebugText,
@@ -1144,6 +1149,8 @@ impl PrimFunction {
             "\"symbolPrintHash\"" => SymbolPrintHash,
             "\"symbolOfText\"" => SymbolOfText,
             "\"adaptonGetAt\"" => AdaptonGetAt,
+            "\"adaptonTimeBegin\"" => AdaptonTimeBegin,
+            "\"adaptonTimeEnd\"" => AdaptonTimeEnd,
             "\"intoSymbol\"" => IntoSymbol,
             "\"hashMapNew\"" => Collection(HashMap(HashMapFunction::New)),
             "\"hashMapPut\"" => Collection(HashMap(HashMapFunction::Put)),
