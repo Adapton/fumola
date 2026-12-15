@@ -89,7 +89,7 @@ impl Settings {
             force_begin_always_misses: false,
             force_end_forgets_result: false,
             put_matches_equal_values: true,
-            // (^ticket(1019)) off in the performance mode
+            // Off in the performance mode.
             check_double_use: !crate::vm_prim::perf_mode(),
         }
     }
@@ -168,7 +168,7 @@ impl InnerState {
 }
 
 impl State {
-    /// (^ticket(1020)) each component of the graph, its entries and (when asked) its bytes as JSON
+    /// Each component of the graph, its entries and (when asked) its bytes as JSON.
     pub fn component_sizes(&self, bytes: bool) -> Vec<(String, usize, usize)> {
         match &self.inner {
             InnerState::Graphical(g) => g.component_sizes(bytes),
