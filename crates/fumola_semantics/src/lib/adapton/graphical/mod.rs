@@ -1294,41 +1294,42 @@ impl CacheState for GraphicalState {
         //   (the recipe's meta-moments) and `signal` marks the readers.
         //
         // An undelay re-homes a delayed node and does neither (module notes, item 6).
-        if beh != PutBeh::Undelay {
-            if let Some((old_meta, old_node)) = self.latest_version_at_now(&pointer) {
-                let same = match (&old_node, &new_node) {
-                    (Node::NonThunk(a), Node::NonThunk(b)) => a == b,
-                    (Node::Thunk(a), Node::Thunk(b)) => a.body == b.body && a.space == b.space,
-                    _ => false,
-                };
-                if same && settings.put_matches_equal_values {
-                    if elog_on() { eprintln!("put {:?}: matched, by {:?}", pointer, self.current_node.0); }
-                    counts.put_matched += 1;
-                    if beh == PutBeh::Put {
-                        let target = (pointer, time, old_meta);
-                        let edge_id = self.new_edge_helper(Action::Put(value), target, None)?;
-                        self.extend_history_with_event(Event::AddEdge(edge_id));
-                    }
-                    return Ok(());
+        let superseded = match beh {
+            PutBeh::Undelay => None,
+            PutBeh::Put | PutBeh::Poke => self.latest_version_at_now(&pointer),
+        };
+        if let Some((old_meta, old_node)) = &superseded {
+            let same = match (old_node, &new_node) {
+                (Node::NonThunk(a), Node::NonThunk(b)) => a == b,
+                (Node::Thunk(a), Node::Thunk(b)) => a.body == b.body && a.space == b.space,
+                _ => false,
+            };
+            if same && settings.put_matches_equal_values {
+                if elog_on() { eprintln!("put {:?}: matched, by {:?}", pointer, self.current_node.0); }
+                counts.put_matched += 1;
+                if beh == PutBeh::Put {
+                    let target = (pointer, time, old_meta.clone());
+                    let edge_id = self.new_edge_helper(Action::Put(value), target, None)?;
+                    self.extend_history_with_event(Event::AddEdge(edge_id));
                 }
-                // Before the graph changes, so a refused put leaves no trace of itself.
-                if settings.check_double_use {
-                    if let Err(e) = self.check_double_use(&pointer, &value) {
-                        counts.double_uses += 1;
-                        return Err(e);
-                    }
-                }
-                if elog_on() { eprintln!("put {:?}: new version, by {:?}: {}", pointer, self.current_node.0, if is_thunk { String::from("thunk") } else { short(&value) }); }
-                self.extend_history_with_new_node(&pointer, None, &new_node);
-                let node_id = self.insert_version(&pointer, &time, new_node);
-                self.count_and_link_put(counts, &value, is_thunk, beh, &node_id)?;
-                self.signal(counts, &pointer, &value, node_id);
                 return Ok(());
             }
+            // Before the graph changes, so a refused put leaves no trace of itself.
+            if settings.check_double_use {
+                if let Err(e) = self.check_double_use(&pointer, &value) {
+                    counts.double_uses += 1;
+                    return Err(e);
+                }
+            }
+            if elog_on() { eprintln!("put {:?}: new version, by {:?}: {}", pointer, self.current_node.0, if is_thunk { String::from("thunk") } else { short(&value) }); }
         }
         self.extend_history_with_new_node(&pointer, None, &new_node);
         let node_id = self.insert_version(&pointer, &time, new_node);
-        self.count_and_link_put(counts, &value, is_thunk, beh, &node_id)
+        self.count_and_link_put(counts, &value, is_thunk, beh, &node_id)?;
+        if superseded.is_some() {
+            self.signal(counts, &pointer, &value, node_id);
+        }
+        Ok(())
     }
 
     fn get_pointer(&mut self, pointer: Pointer) -> Res<Value_> {
