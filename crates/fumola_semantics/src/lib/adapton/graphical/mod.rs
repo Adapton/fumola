@@ -493,14 +493,6 @@ impl GraphicalState {
         self.extend_history_with_node_update(node_id, n.clone());
     }
 
-    #[allow(dead_code)]
-    fn get_node_by_time_mut<'a>(&'a mut self, p: &Pointer) -> &'a mut NodesByTime {
-        let exists = self.space_time.get(p) != None;
-        if !exists {
-            self.space_time.insert(p.clone(), HashMap::new());
-        }
-        self.space_time.get_mut(p).unwrap() // always succeeds, because of check above.
-    }
     fn get_node_by_space<'a>(&'a mut self, t: &Time) -> &'a NodesBySpace {
         let not_exists = self.time_space.get(t) == None;
         if not_exists {
@@ -516,18 +508,8 @@ impl GraphicalState {
         p: &Pointer,
         t: &Time,
     ) -> Option<(&'a MetaTime, &'a mut Node)> {
-        let res = self.get_node_by_time_mut(p).get_mut(t)?;
-        let mut latest: Option<(&MetaTime, &'a mut Node)> = None;
-        for (m, n) in res.iter_mut() {
-            if let Some((m0, _)) = latest {
-                if m0.0 < m.0 {
-                    latest = Some((m, n));
-                }
-            } else {
-                latest = Some((m, n));
-            }
-        }
-        latest
+        let versions = self.space_time.get_mut(p)?.get_mut(t)?;
+        versions.iter_mut().max_by(|a, b| a.0.cmp(b.0))
     }
     fn current_node(&self) -> NodeId {
         self.current_node.clone()
@@ -724,19 +706,17 @@ impl GraphicalState {
         self.space_time.get(&id.0)?.get(&id.1)?.get(&id.2)
     }
 
+    /// Of the versions of one cell at one time, the one with the greatest meta-time.
+    fn latest_version(versions: &NodesByMetaTime) -> Option<(&MetaTime, &Node)> {
+        versions.iter().max_by(|a, b| a.0.cmp(b.0))
+    }
+
     /// The latest version of the cell at `pointer` in the current time, if it has one there.
     /// Unlike `get_node` this does not fall back to an earlier time: a put makes a version at
     /// the current time, and the version it supersedes is the one already there.
     fn latest_version_at_now(&self, pointer: &Pointer) -> Option<(MetaTime, Node)> {
         let versions = self.space_time.get(pointer)?.get(&self.time)?;
-        let mut latest: Option<(&MetaTime, &Node)> = None;
-        for (m, n) in versions.iter() {
-            match latest {
-                Some((m0, _)) if m0.0 >= m.0 => {}
-                _ => latest = Some((m, n)),
-            }
-        }
-        latest.map(|(m, n)| (m.clone(), n.clone()))
+        Self::latest_version(versions).map(|(m, n)| (m.clone(), n.clone()))
     }
 
     /// Record `node` as a new version of `pointer` at `time`, stamped with the current
@@ -1189,20 +1169,10 @@ impl GraphicalState {
     fn get_node<'a>(&'a self, pointer: &Pointer) -> Res<(NodeId, &'a Node)> {
         if let Some(nodes_by_time) = self.space_time.get(pointer) {
             if let Some(nodes) = nodes_by_time.get(&self.time) {
-                let mut latest: Option<(&MetaTime, &'a Node)> = None;
-                for (m, n) in nodes.iter() {
-                    if let Some((m0, _)) = latest {
-                        if m0.0 <= m.0 {
-                            latest = Some((m, n));
-                        }
-                    } else {
-                        latest = Some((m, n))
-                    }
-                }
-                // `nodes` is a non-empty map, so the loop above found one.
-                let latest = latest.ok_or(Error::UndefinedNow(pointer.clone()))?;
-                let node_id = (pointer.clone(), self.time.clone(), latest.0.clone());
-                Ok((node_id, latest.1))
+                // `nodes` is a non-empty map, so there is a latest.
+                let (meta_time, node) =
+                    Self::latest_version(nodes).ok_or(Error::UndefinedNow(pointer.clone()))?;
+                Ok(((pointer.clone(), self.time.clone(), meta_time.clone()), node))
             } else {
                 let mut time = None;
                 let mut meta_time = None;
