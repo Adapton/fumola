@@ -368,10 +368,7 @@ impl EdgeId {
 
 impl Node {
     pub fn is_thunk(&self) -> bool {
-        match self {
-            Node::Thunk(_) => true,
-            Node::NonThunk(_) => false,
-        }
+        matches!(self, Node::Thunk(_))
     }
     pub fn get_value(&self) -> Res<Value_> {
         match self {
@@ -485,10 +482,7 @@ impl GraphicalState {
         Ok(())
     }
     fn extend_history_with_new_node(&mut self, p: &Pointer, t: Option<&Time>, n: &Node) {
-        let time = match t {
-            None => self.time.clone(),
-            Some(t) => t.clone(),
-        };
+        let time = t.unwrap_or(&self.time).clone();
         let node_id = (p.clone(), time, self.meta_time.clone());
         self.extend_history_with_node_update(node_id, n.clone());
     }
@@ -548,8 +542,7 @@ impl GraphicalState {
             if let Some(old) = self.top_edges.insert(readers_key.clone(), id.clone()) {
                 self.remove_edge(&old);
             }
-        }
-        if !top_level {
+        } else {
             self.trace.push_back(id.clone());
         }
         let source = self.current_node();
@@ -589,8 +582,7 @@ impl GraphicalState {
     ) -> Res<EdgeId> {
         let time = self.time.clone();
         let meta_time = self.meta_time.clone();
-        let edge_id = self.new_edge_helper(action, (target, time, meta_time), meta_time_begin)?;
-        Ok(edge_id)
+        self.new_edge_helper(action, (target, time, meta_time), meta_time_begin)
     }
     fn update_edge(
         &mut self,
@@ -1431,8 +1423,8 @@ impl CacheState for GraphicalState {
                 counts.force_begin_cache_miss += 1;
                 self.push_stack(FrameKind::Force(node_id.clone(), edge_id));
                 self.current_node = node_id;
-                self.space = tc.space.clone();
-                Ok(ForceBeginResult::CacheMiss(tc.body.clone()))
+                self.space = tc.space;
+                Ok(ForceBeginResult::CacheMiss(tc.body))
             }
         }
     }
@@ -1447,11 +1439,9 @@ impl CacheState for GraphicalState {
             node.set_cache_value(meta_time, value, trace.clone())?;
         }
         let action = node.force_action()?;
-        if true {
-            let node_copy = node.clone();
-            let node_id = self.current_node().clone();
-            self.extend_history_with_node_update(node_id, node_copy);
-        }
+        let node_copy = node.clone();
+        let node_id = self.current_node();
+        self.extend_history_with_node_update(node_id, node_copy);
         self.trace = Vector::new(); // trace was cached above. Now clear it.
         let fr = self.pop_stack()?;
         match fr.kind {

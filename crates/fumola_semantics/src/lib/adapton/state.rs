@@ -558,16 +558,10 @@ impl AdaptonState for State {
                     }
                 }
             }
-            Some(time) => {
-                match &mut self.inner {
-                    InnerState::Simple(s) => s.put_pointer_delay(
-                        /* &mut self.counts, */ pointer, time, value, /*  , beh */
-                    ),
-                    InnerState::Graphical(g) => g.put_pointer_delay(
-                        /* &mut self.counts, */ pointer, time, value, /* , beh*/
-                    ),
-                }
-            }
+            Some(time) => match &mut self.inner {
+                InnerState::Simple(s) => s.put_pointer_delay(pointer, time, value),
+                InnerState::Graphical(g) => g.put_pointer_delay(pointer, time, value),
+            },
         }
     }
 }
