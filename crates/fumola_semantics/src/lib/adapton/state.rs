@@ -150,6 +150,23 @@ pub trait CacheState {
     fn history(&self) -> Res<crate::adapton::graphical::History>;
 }
 
+impl InnerState {
+    /// The strategy in use, as the one interface both implement: every operation but those only the graph has
+    /// (its history's timed spans, its component sizes) goes through here.
+    fn cache(&self) -> &dyn CacheState {
+        match self {
+            InnerState::Simple(s) => s,
+            InnerState::Graphical(g) => g,
+        }
+    }
+    fn cache_mut(&mut self) -> &mut dyn CacheState {
+        match self {
+            InnerState::Simple(s) => s,
+            InnerState::Graphical(g) => g,
+        }
+    }
+}
+
 impl State {
     /// (^ticket(1020)) each component of the graph, its entries and (when asked) its bytes as JSON
     pub fn component_sizes(&self, bytes: bool) -> Vec<(String, usize, usize)> {
@@ -223,9 +240,15 @@ impl State {
 impl State {
     fn put_reserved_symbol(&mut self, symbol: ReservedSymbol, value: Value_) -> Res<()> {
         let setting = match symbol {
-            ReservedSymbol::SettingsForceBeginAlwaysMisses => &mut self.settings.force_begin_always_misses,
-            ReservedSymbol::SettingsForceEndForgetsResult => &mut self.settings.force_end_forgets_result,
-            ReservedSymbol::SettingsPutMatchesEqualValues => &mut self.settings.put_matches_equal_values,
+            ReservedSymbol::SettingsForceBeginAlwaysMisses => {
+                &mut self.settings.force_begin_always_misses
+            }
+            ReservedSymbol::SettingsForceEndForgetsResult => {
+                &mut self.settings.force_end_forgets_result
+            }
+            ReservedSymbol::SettingsPutMatchesEqualValues => {
+                &mut self.settings.put_matches_equal_values
+            }
             ReservedSymbol::SettingsCheckDoubleUse => &mut self.settings.check_double_use,
             _ => return Err(Error::CannotPutReadOnlyReservedSymbol(symbol)),
         };
@@ -355,14 +378,13 @@ impl AdaptonState for State {
         } else {
             self.counts.put += 1;
             let beh = PutBeh::Put;
-            match &mut self.inner {
-                InnerState::Simple(s) => {
-                    s.put_pointer(&self.settings, &mut self.counts, pointer, value, beh)
-                }
-                InnerState::Graphical(g) => {
-                    g.put_pointer(&self.settings, &mut self.counts, pointer, value, beh)
-                }
-            }
+            self.inner.cache_mut().put_pointer(
+                &self.settings,
+                &mut self.counts,
+                pointer,
+                value,
+                beh,
+            )
         }
     }
 
@@ -374,14 +396,9 @@ impl AdaptonState for State {
             Err(Error::CannotPutFutureReservedSymbol(symbol))
         } else {
             self.counts.put += 1;
-            match &mut self.inner {
-                InnerState::Simple(s) => {
-                    s.put_symbol(&self.settings, &mut self.counts, symbol, value)
-                }
-                InnerState::Graphical(g) => {
-                    g.put_symbol(&self.settings, &mut self.counts, symbol, value)
-                }
-            }
+            self.inner
+                .cache_mut()
+                .put_symbol(&self.settings, &mut self.counts, symbol, value)
         }
     }
 
@@ -391,10 +408,7 @@ impl AdaptonState for State {
             self.get_reserved_symbol(reserved_symbol)
         } else {
             self.counts.get += 1;
-            match &mut self.inner {
-                InnerState::Simple(s) => s.get_pointer(pointer),
-                InnerState::Graphical(g) => g.get_pointer(pointer),
-            }
+            self.inner.cache_mut().get_pointer(pointer)
         }
     }
 
@@ -403,131 +417,91 @@ impl AdaptonState for State {
             return Err(Error::TypeMismatch(line!()));
         }
         self.counts.get += 1;
-        match &mut self.inner {
-            InnerState::Simple(s) => s.get_pointer_at(pointer, proj),
-            InnerState::Graphical(g) => g.get_pointer_at(pointer, proj),
-        }
+        self.inner.cache_mut().get_pointer_at(pointer, proj)
     }
 
     fn force_begin(&mut self, pointer: Pointer) -> Res<ForceBeginResult> {
         self.counts.force_begin += 1;
-        match &mut self.inner {
-            InnerState::Simple(s) => s.force_begin(&self.settings, &mut self.counts, pointer),
-            InnerState::Graphical(g) => g.force_begin(&self.settings, &mut self.counts, pointer),
-        }
+        self.inner
+            .cache_mut()
+            .force_begin(&self.settings, &mut self.counts, pointer)
     }
 
     fn force_end(&mut self, value: Value_) -> Res<()> {
         self.counts.force_end += 1;
-        match &mut self.inner {
-            InnerState::Simple(s) => s.force_end(&self.settings, value),
-            InnerState::Graphical(g) => g.force_end(&self.settings, value),
-        }
+        self.inner.cache_mut().force_end(&self.settings, value)
     }
 
     fn repair_step(&mut self) -> Res<RepairStep> {
-        match &mut self.inner {
-            InnerState::Simple(s) => s.repair_step(&mut self.counts),
-            InnerState::Graphical(g) => g.repair_step(&mut self.counts),
-        }
+        self.inner.cache_mut().repair_step(&mut self.counts)
     }
 
     fn repair_resume(&mut self, value: Value_) -> Res<()> {
-        match &mut self.inner {
-            InnerState::Simple(s) => s.repair_resume(&mut self.counts, value),
-            InnerState::Graphical(g) => g.repair_resume(&mut self.counts, value),
-        }
+        self.inner
+            .cache_mut()
+            .repair_resume(&mut self.counts, value)
     }
 
     fn navigate_begin(&mut self, nav: Navigation, symbol: Symbol_) -> Res<()> {
-        match &mut self.inner {
-            InnerState::Simple(s) => s.navigate_begin(nav, symbol),
-            InnerState::Graphical(g) => g.navigate_begin(nav, symbol),
-        }
+        self.inner.cache_mut().navigate_begin(nav, symbol)
     }
 
     fn navigate_end(&mut self) -> Res<()> {
-        match &mut self.inner {
-            InnerState::Simple(s) => s.navigate_end(),
-            InnerState::Graphical(g) => g.navigate_end(),
-        }
+        self.inner.cache_mut().navigate_end()
     }
 
     fn now(&self) -> Time {
-        match &self.inner {
-            InnerState::Simple(s) => s.now(),
-            InnerState::Graphical(g) => g.now(),
-        }
+        self.inner.cache().now()
     }
 
     fn here(&self) -> Space {
-        match &self.inner {
-            InnerState::Simple(s) => s.here(),
-            InnerState::Graphical(g) => g.here(),
-        }
+        self.inner.cache().here()
     }
 
     fn put_pointer_delay(&mut self, pointer: Pointer, time: Time, value: Value_) -> Res<()> {
         self.counts.put_delay += 1;
-        match &mut self.inner {
-            InnerState::Simple(s) => s.put_pointer_delay(pointer, time, value),
-            InnerState::Graphical(g) => g.put_pointer_delay(pointer, time, value),
-        }
+        self.inner
+            .cache_mut()
+            .put_pointer_delay(pointer, time, value)
     }
 
     fn put_symbol_delay(&mut self, symbol: Symbol_, time: Time, value: Value_) -> Res<Pointer> {
         self.counts.put_delay += 1;
-        match &mut self.inner {
-            InnerState::Simple(s) => s.put_symbol_delay(symbol, time, value),
-            InnerState::Graphical(g) => g.put_symbol_delay(symbol, time, value),
-        }
+        self.inner.cache_mut().put_symbol_delay(symbol, time, value)
     }
 
     fn peek(&mut self, pointer: Pointer) -> Res<Option<Value_>> {
-        match &mut self.inner {
-            InnerState::Simple(s) => s.peek(pointer),
-            InnerState::Graphical(g) => g.peek(pointer),
-        }
+        self.inner.cache_mut().peek(pointer)
     }
 
     fn peek_cell(&mut self, pointer: Pointer) -> Res<Value_> {
-        match &mut self.inner {
-            InnerState::Simple(s) => s.peek_cell(pointer),
-            InnerState::Graphical(g) => g.peek_cell(pointer),
-        }
+        self.inner.cache_mut().peek_cell(pointer)
     }
 
     fn peek_events(&mut self) -> Res<Value_> {
-        match &mut self.inner {
-            InnerState::Simple(s) => s.peek_events(),
-            InnerState::Graphical(g) => g.peek_events(),
-        }
+        self.inner.cache_mut().peek_events()
     }
 
     fn history(&self) -> Res<crate::adapton::graphical::History> {
-        match &self.inner {
-            InnerState::Simple(s) => s.history(),
-            InnerState::Graphical(g) => g.history(),
-        }
+        self.inner.cache().history()
     }
 
     fn poke(&mut self, pointer: Pointer, time: Option<Time>, value: Value_) -> Res<()> {
         match time {
             None => {
                 let beh = PutBeh::Poke;
-                match &mut self.inner {
-                    InnerState::Simple(s) => {
-                        s.put_pointer(&self.settings, &mut self.counts, pointer, value, beh)
-                    }
-                    InnerState::Graphical(g) => {
-                        g.put_pointer(&self.settings, &mut self.counts, pointer, value, beh)
-                    }
-                }
+                self.inner.cache_mut().put_pointer(
+                    &self.settings,
+                    &mut self.counts,
+                    pointer,
+                    value,
+                    beh,
+                )
             }
-            Some(time) => match &mut self.inner {
-                InnerState::Simple(s) => s.put_pointer_delay(pointer, time, value),
-                InnerState::Graphical(g) => g.put_pointer_delay(pointer, time, value),
-            },
+            Some(time) => self
+                .inner
+                .cache_mut()
+                .put_pointer_delay(pointer, time, value),
         }
     }
 }
