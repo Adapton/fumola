@@ -1188,17 +1188,18 @@ module {
     }
   };
 
-  /// The level tree over the sorted stream's first m chunks, m counted in chunks, not
+  /// (^report(92); Matthew, 2026-12-12: "let's avoid scanning the output stream linearly"; "use a chunk count ... or better
+  /// still ---- chunk count fraction") the level tree over the sorted stream's first m chunks, m counted in chunks, not
   /// elements: a removal changes one chunk's size, which shifted the element count every later step carried (so each
   /// later step missed its memo and ran again, a walk of the whole demanded prefix); the chunk count before a step
   /// changes only where chunks are cut or joined, so each step's memo key holds, and only the steps near the change run
-  ///
-  /// A demand: how much of the sorted output a program asks for, said as what it means, not as a
+  /// (^report(92); Matthew, 2026-12-12: "what if we use a symbolic encoding of the demand?"; then "Maybe we should just
+  /// have: #one #all #fraction #count") how much of the sorted output a program asks for, said as what it means, not as a
   /// count of elements: the first chunk; all of it; a fraction of the chunks; a number of chunks. Each but #all becomes one
   /// chunk count at the top, and the tree's build carries only the chunks it still needs
   public type Demand = { #one; #all; #fraction : Float; #count : Nat };
 
-  /// A demand as a level bound: the tree is built
+  /// (Matthew, 2026-12-12: "yes, do this level-based stopping approach") a demand as a level bound: the tree is built
   /// over the sorted stream until the first chunk whose symbol's level is above the bound, so whether a step stops
   /// depends only on that chunk's own symbol. No step carries a count: each step's memo key holds across edits unless
   /// the symbols themselves change, and nothing outside the graph decides where the prefix ends.
