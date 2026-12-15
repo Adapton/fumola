@@ -58,17 +58,14 @@
 //! 3. **What signaling marks.** Algorithm 1 marks every incoming edge; Nominal Adapton's
 //!    `dirty-paths-in` marks every path, allocation edges included; the recipe marks an edge
 //!    only when its action is `misaligned(Space, v)` with the new contents, and past the first
-//!    hop follows `forces` only. This code follows the recipe: a `Put` edge is never signaled,
-//!    an allocation being no observation of what the cell later holds. Nominal Adapton's
-//!    `dirty-paths-in` marks every path instead, allocation edges included, and its
-//!    `all-clean-out` check on the popped node then reads a stale allocation as the *double
-//!    use* of one name for two things. This code makes that check directly instead --
-//!    `check_double_use`, at the put -- rather than by marking; see item 8.
-//!    (^ticket(1048), 2026-12-12) Changed: an allocation edge is now marked when the name it allocated is given other
-//!    contents, and repair checks it by `consistent-action` (what it allocated is what the name holds now), as Nominal
-//!    Adapton's `dirty-paths-in` and Section 5.2's reset do. Without it a thunk that allocated a name and returned a
-//!    handle to it was never re-checked when another thunk allocated that name otherwise, and report 92's sort lost
-//!    elements after kept, queried removals.
+//!    hop follows `forces` only. This code follows the recipe for gets and forces, and Nominal
+//!    Adapton for allocations: a thunk's `Put` edge is marked when the name it allocated is given
+//!    other contents, and repair checks it by `consistent-action` (what it allocated is what the
+//!    name holds now). Without that, a thunk that allocated a name and returned a handle to it
+//!    is never re-checked when another thunk allocates that name otherwise, and its cached
+//!    result goes stale. The top level's `Put` edges are never marked: it caches nothing. The
+//!    *double use* of one name within one evaluation is checked directly, at the put, rather
+//!    than by this marking; see item 8.
 //! 4. **A matched put.** Nominal Adapton's `Eval-refClean` / `Eval-thunkClean` add an
 //!    allocation edge and change nothing else when the contents are unchanged. This code does
 //!    the same while `Settings::put_matches_equal_values` holds (the default), and counts it in
@@ -91,8 +88,8 @@
 //!    this cell recording different contents. Two differences from the paper, both stated in
 //!    `check_double_use`: the error names the put rather than the later force, and the check
 //!    covers one evaluation rather than the whole graph -- an allocation collision between two
-//!    thunks that have both returned is not caught, and needs the marking. The recipe has no
-//!    such rule at all.
+//!    thunks that have both returned is no error here; the marking of item 3 has repair re-check
+//!    the earlier one. The recipe has no such rule at all.
 //!
 use crate::ToMotoko;
 use crate::Value;
@@ -118,7 +115,7 @@ pub enum Event {
     AddEdge(EdgeId),
     UpdateEdge(EdgeId),
     /// An edge leaving the live graph: a re-evaluated thunk's old trace (Nominal Adapton's
-    /// `del-edges-out`; Algorithm 1 line 13). Defined before repair existed, emitted only now.
+    /// `del-edges-out`; Algorithm 1 line 13).
     RemoveEdge(EdgeId),
     ForceBegin(EdgeId, Option<MetaTime>),
     ForceEnd(EdgeId),
@@ -214,14 +211,13 @@ pub struct GraphicalState {
     pub time: Time,
 
     // History is only an output structure; not used algorithmically by GraphicalState.
-    // Imposes at worst O(1) logging overhead to any operation.
-    // Eventually, offer a flag to toggle it off, for maximum performance.
+    // Imposes at worst O(1) logging overhead to any operation; `history_on` turns it off.
     pub history: History,
-    /// (^ticket(1020), the performance mode) nodes that lost a reader during the change propagation under way: checked
+    /// (performance mode) nodes that lost a reader during the change propagation under way: checked
     /// once it is complete, and those that no edge reaches any more removed (`collect_unreached`)
     #[serde(default)]
     pub unreached: Vector<NodeId>,
-    /// (^ticket(1020)) the stack depth at which the force that began the change propagation under way began: when a
+    /// (performance mode) the stack depth at which the force that began the change propagation under way began: when a
     /// force or a repair finishes with the stack back at this depth, the propagation is complete
     #[serde(default)]
     pub propagation_depth: Option<usize>,
@@ -301,9 +297,9 @@ pub type EdgesByEdgeId = HashMap<EdgeId, Edge>;
 /// time. Keyed by pointer rather than node because an edge reads whichever version is latest
 /// when it is made, and a later version supersedes it for every reader at once. This is the
 /// recipe's `incomingEdges`, and what signaling walks.
-// (report 92, the minimum element at K = 4 slower 50x once removed edges really left: a cell every leaf reads, as the
-// sticky level is, has thousands of readers, and a list made each removal, and each new edge's membership test, a walk
-// of them) a set ordered by edge id, the order the list had, each insert and removal O(log n)
+///
+/// A set ordered by edge id (the order the edges were made), not a list: a cell that every leaf reads, as the merge
+/// sort's sticky level is, has thousands of readers, and each removal must not walk them.
 pub type EdgeIdsByTarget = HashMap<(Space, Time), im_rc::OrdSet<EdgeId>>;
 
 /// The status of an edge: whether what it recorded is known to agree with the graph.
@@ -346,6 +342,20 @@ pub enum Action {
 
 use std::ops::Add;
 
+impl Action {
+    /// Whether what a put or a get recorded is what a cell holding `contents` holds: Nominal Adapton's
+    /// `consistent-action`. An allocation recorded the whole contents, and so did a get; a projected get recorded
+    /// only the part it read, and is inconsistent when the contents have no such part. A force observes a result,
+    /// not a cell's contents, so it is never asked this.
+    fn holds_of(&self, contents: &Value_) -> bool {
+        match self {
+            Action::Put(recorded) | Action::Get(recorded) => recorded == contents,
+            Action::GetAt(part, proj) => super::proj::apply(proj, contents).as_ref() == Some(part),
+            Action::Force(..) | Action::ForceBegin(_) => false,
+        }
+    }
+}
+
 impl EdgeId {
     pub fn next(&self) -> Self {
         EdgeId(self.0.clone().add(BigUint::from(1u64)))
@@ -354,10 +364,7 @@ impl EdgeId {
 
 impl Node {
     pub fn is_thunk(&self) -> bool {
-        match self {
-            Node::Thunk(_) => true,
-            Node::NonThunk(_) => false,
-        }
+        matches!(self, Node::Thunk(_))
     }
     pub fn get_value(&self) -> Res<Value_> {
         match self {
@@ -401,7 +408,7 @@ impl Node {
 }
 
 /// Whether the graph keeps its `History` (every event, node version and edge, an output only, used by no algorithm):
-/// on unless FUMOLA_ADAPTON_HISTORY=0, read once. Off, a long run's memory is the graph's, not its log's (^report(92)).
+/// on unless FUMOLA_ADAPTON_HISTORY=0, read once. Off, a long run's memory is the graph's, not its log's.
 fn history_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -412,7 +419,7 @@ fn history_on() -> bool {
     })
 }
 
-/// (^ticket(1048), diagnosis) FUMOLA_ENGINE_LOG=1: each put, cache decision, signal and repair to stderr
+/// For diagnosis, FUMOLA_ENGINE_LOG=1: each put, cache decision, signal and repair to stderr.
 fn elog_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var("FUMOLA_ENGINE_LOG").map(|v| v == "1").unwrap_or(false))
@@ -446,6 +453,17 @@ impl GraphicalState {
             node,
         });
     }
+    /// The edge as it now stands, into the history's edges.
+    fn extend_history_with_edge(&mut self, edge_id: &EdgeId, edge: &Edge) {
+        if !history_on() {
+            return;
+        }
+        self.history.edges.push_back(EdgeHistoryItem {
+            meta_time: self.meta_time.clone(),
+            edge_id: edge_id.clone(),
+            edge: edge.clone(),
+        });
+    }
     fn extend_history_with_edge_update(&mut self, edge_id: EdgeId) -> Res<()> {
         if !history_on() {
             return Ok(());
@@ -456,30 +474,15 @@ impl GraphicalState {
             .ok_or(Error::Internal(line!()))?
             .clone();
         self.extend_history_with_event(Event::UpdateEdge(edge_id.clone()));
-        self.history.edges.push_back(EdgeHistoryItem {
-            meta_time: self.meta_time.clone(),
-            edge_id,
-            edge,
-        });
+        self.extend_history_with_edge(&edge_id, &edge);
         Ok(())
     }
     fn extend_history_with_new_node(&mut self, p: &Pointer, t: Option<&Time>, n: &Node) {
-        let time = match t {
-            None => self.time.clone(),
-            Some(t) => t.clone(),
-        };
+        let time = t.unwrap_or(&self.time).clone();
         let node_id = (p.clone(), time, self.meta_time.clone());
         self.extend_history_with_node_update(node_id, n.clone());
     }
 
-    #[allow(dead_code)]
-    fn get_node_by_time_mut<'a>(&'a mut self, p: &Pointer) -> &'a mut NodesByTime {
-        let exists = self.space_time.get(p) != None;
-        if !exists {
-            self.space_time.insert(p.clone(), HashMap::new());
-        }
-        self.space_time.get_mut(p).unwrap() // always succeeds, because of check above.
-    }
     fn get_node_by_space<'a>(&'a mut self, t: &Time) -> &'a NodesBySpace {
         let not_exists = self.time_space.get(t) == None;
         if not_exists {
@@ -495,18 +498,8 @@ impl GraphicalState {
         p: &Pointer,
         t: &Time,
     ) -> Option<(&'a MetaTime, &'a mut Node)> {
-        let res = self.get_node_by_time_mut(p).get_mut(t)?;
-        let mut latest: Option<(&MetaTime, &'a mut Node)> = None;
-        for (m, n) in res.iter_mut() {
-            if let Some((m0, _)) = latest {
-                if m0.0 < m.0 {
-                    latest = Some((m, n));
-                }
-            } else {
-                latest = Some((m, n));
-            }
-        }
-        latest
+        let versions = self.space_time.get_mut(p)?.get_mut(t)?;
+        versions.iter_mut().max_by(|a, b| a.0.cmp(b.0))
     }
     fn current_node(&self) -> NodeId {
         self.current_node.clone()
@@ -532,21 +525,16 @@ impl GraphicalState {
         let id = self.next_edge_id.clone();
         self.next_edge_id = self.next_edge_id.next();
         let readers_key = (target.0.clone(), target.1.clone());
-        // (^ticket(1020), the component table after the shadowed-trace fix, 12-12: the edges still grew by 9.1 a kept
-        // removal, all of it the top level's own trace) the top level is no thunk, so nothing repairs it, and of its
-        // edges to one target only the newest matters, as what keeps that target read; in the performance mode a new
-        // top-level edge replaces the earlier ones to its target. Inside a thunk every edge stays: repair walks them all
-        // (report 92: the scan that kept only the newest top-level edge per target walked the whole top-level trace for each
-        // new edge, quadratic in a removal's walk of the input list: the minimum element at K = 4 repaired in 890 ms, not
-        // 44) the newest top-level edge to each target is kept in a map, and the top level's edges stay out of its trace,
-        // which nothing repairs
+        // The top level is no thunk, so nothing repairs it, and of its edges to one target only the newest matters, as
+        // what keeps that target read. In the performance mode the newest is kept in a map (`top_edges`), replacing the
+        // one before it, and stays out of the top level's trace; a scan of that trace per new edge would be quadratic in
+        // an edit's walk of its input. Inside a thunk every edge stays: repair walks them all.
         let top_level = crate::vm_prim::perf_mode() && self.stack.is_empty();
         if top_level {
             if let Some(old) = self.top_edges.insert(readers_key.clone(), id.clone()) {
                 self.remove_edge(&old);
             }
-        }
-        if !top_level {
+        } else {
             self.trace.push_back(id.clone());
         }
         let source = self.current_node();
@@ -568,13 +556,7 @@ impl GraphicalState {
             // Every edge is made aligned: it records what it observed just now.
             status: Align::Aligned,
         };
-        if history_on() {
-            self.history.edges.push_back(EdgeHistoryItem {
-                meta_time: self.meta_time.clone(),
-                edge_id: id.clone(),
-                edge: edge.clone(),
-            });
-        }
+        self.extend_history_with_edge(&id, &edge);
         self.edges.insert(id.clone(), edge);
         Ok(id)
     }
@@ -592,8 +574,7 @@ impl GraphicalState {
     ) -> Res<EdgeId> {
         let time = self.time.clone();
         let meta_time = self.meta_time.clone();
-        let edge_id = self.new_edge_helper(action, (target, time, meta_time), meta_time_begin)?;
-        Ok(edge_id)
+        self.new_edge_helper(action, (target, time, meta_time), meta_time_begin)
     }
     fn update_edge(
         &mut self,
@@ -623,11 +604,9 @@ impl GraphicalState {
         Ok(())
     }
     fn push_stack(&mut self, frame_kind: FrameKind) {
-        let saved_trace = self.trace.clone(); // to do -- do a move.
-        self.trace = vector!();
         self.stack.push_back(Frame {
             kind: frame_kind,
-            trace: saved_trace,
+            trace: std::mem::take(&mut self.trace),
             meta_time: self.meta_time.clone(),
             ambient_space: self.space.clone(),
             ambient_time: self.time.clone(),
@@ -709,19 +688,17 @@ impl GraphicalState {
         self.space_time.get(&id.0)?.get(&id.1)?.get(&id.2)
     }
 
+    /// Of the versions of one cell at one time, the one with the greatest meta-time.
+    fn latest_version(versions: &NodesByMetaTime) -> Option<(&MetaTime, &Node)> {
+        versions.iter().max_by(|a, b| a.0.cmp(b.0))
+    }
+
     /// The latest version of the cell at `pointer` in the current time, if it has one there.
     /// Unlike `get_node` this does not fall back to an earlier time: a put makes a version at
     /// the current time, and the version it supersedes is the one already there.
     fn latest_version_at_now(&self, pointer: &Pointer) -> Option<(MetaTime, Node)> {
         let versions = self.space_time.get(pointer)?.get(&self.time)?;
-        let mut latest: Option<(&MetaTime, &Node)> = None;
-        for (m, n) in versions.iter() {
-            match latest {
-                Some((m0, _)) if m0.0 >= m.0 => {}
-                _ => latest = Some((m, n)),
-            }
-        }
-        latest.map(|(m, n)| (m.clone(), n.clone()))
+        Self::latest_version(versions).map(|(m, n)| (m.clone(), n.clone()))
     }
 
     /// Record `node` as a new version of `pointer` at `time`, stamped with the current
@@ -729,12 +706,10 @@ impl GraphicalState {
     fn insert_version(&mut self, pointer: &Pointer, time: &Time, node: Node) -> NodeId {
         let mut by_meta = HashMap::new();
         by_meta.insert(self.meta_time.clone(), node);
-        // (^ticket(1019); Matthew, 2026-12-12: "in performance mode, metaTimes shadow earlier ones for the same space-time
-        // coordinate") in the performance mode only the newest version is kept; else every version, unioned
-        // (^ticket(1020), the perf check's component table 12-12: the graph's edges grew by 46 a kept removal while its
-        // nodes held at 116) a version the new one shadows takes its trace with it: its edges leave `edges` and the
-        // readers index, and their targets become candidates for collection. Else a thunk put again under its name with
-        // a new body left its old trace live, every edge holding the value it saw and keeping its target read
+        // In the performance mode only the newest version of a cell is kept; otherwise every version. A version the
+        // new one shadows takes its trace with it: its edges leave `edges` and the readers index, and their targets
+        // become candidates for collection. Otherwise a thunk put again under its name with a new body would leave its
+        // old trace live, every edge holding the value it saw and keeping its target read.
         if crate::vm_prim::perf_mode() {
             let old: Vec<Node> = self
                 .space_time
@@ -807,22 +782,16 @@ impl GraphicalState {
             Align::Aligned => Event::EdgeAligned(edge_id.clone()),
         };
         self.extend_history_with_event(event);
-        if history_on() {
-            self.history.edges.push_back(EdgeHistoryItem {
-                meta_time: self.meta_time.clone(),
-                edge_id: edge_id.clone(),
-                edge,
-            });
-        }
+        self.extend_history_with_edge(edge_id, &edge);
     }
 
-    /// (^ticket(1020); Matthew, 2026-12-12: "do we have a way to remove cached items with ref count of zero?"; "we should
-    /// defer that removal step to after a complete change propagation") In the performance mode, once a change
-    /// propagation is complete (nothing on the stack), each node that lost a reader during it, and that no edge reaches
-    /// any more -- no thunk reads, forces or allocates it -- is removed with every version of it, and its own outgoing
-    /// edges with it, which may leave more nodes unreached, removed in turn.
+    /// In the performance mode, once a change propagation is complete (the force that began it has finished), each
+    /// node that lost a reader during it, and that no edge reaches any more -- no thunk reads, forces or allocates it
+    /// -- is removed with every version of it, and its own outgoing edges with it, which may leave more nodes
+    /// unreached, removed in turn. Deferred to the propagation's end because a repair under way may yet read a node
+    /// again.
     fn collect_unreached(&mut self) {
-        // (diagnosis: FUMOLA_GC_LOG=1 prints each call's stack depth, candidates, and what it removed)
+        // For diagnosis, FUMOLA_GC_LOG=1 prints each call's stack depth, candidates, and what it removed.
         let log = std::env::var("FUMOLA_GC_LOG")
             .map(|v| v == "1")
             .unwrap_or(false);
@@ -888,10 +857,9 @@ impl GraphicalState {
         }
     }
 
-    /// (^ticket(1020); Matthew, 2026-12-12: "measure each component of the Fumola Core state. And each component of the
-    /// DCG. We can measure this, rather than keep counts.") each component of the graph: its entries, and its size as
-    /// serialized JSON when `bytes` is asked (shared values are written once per place they appear, so this is an
-    /// upper bound on what they hold, and a measure of where they are reached from)
+    /// Each component of the graph: its entries, and its size as serialized JSON when `bytes` is asked (shared values
+    /// are written once per place they appear, so this is an upper bound on what they hold, and a measure of where
+    /// they are reached from).
     pub fn component_sizes(&self, bytes: bool) -> Vec<(String, usize, usize)> {
         let b = |x: &dyn erased_size::Ser| if bytes { x.json_len_dyn() } else { 0 };
         let mut versions = 0usize;
@@ -1005,9 +973,9 @@ impl GraphicalState {
     ///
     /// Answered at the put, so the error names the put that did it. The paper answers it as the
     /// node is popped, which catches one more case -- two thunks that have both returned,
-    /// having allocated different things under one name -- at the cost of marking every
-    /// allocation edge and of reporting the collision at a force far from its cause. That case
-    /// is not caught here (module notes, item 8).
+    /// having allocated different things under one name -- at the cost of reporting the
+    /// collision at a force far from its cause. That case is no error here: repair re-checks
+    /// the earlier thunk's allocation edge (module notes, items 3 and 8).
     ///
     /// Three things are deliberately *not* a double use:
     ///
@@ -1067,9 +1035,9 @@ impl GraphicalState {
     ///
     /// - An edge is signaled only when its recorded action is misaligned with the new contents
     ///   (`DT-cleanIntoDirty` under the pattern `misaligned(Space, v)`): a `Get` that recorded
-    ///   the very value the cell holds again stays aligned (`DT-stillClean`), and so does every
-    ///   `Put`, an allocation rather than an observation. Nominal Adapton's `dirty-paths-in`
-    ///   marks every path instead, allocation edges included; see the module notes, item 3.
+    ///   the very value the cell holds again stays aligned (`DT-stillClean`), and so does a
+    ///   thunk's `Put` of what the cell holds again. The top level's `Put` edges are never
+    ///   marked; see the module notes, item 3.
     /// - Past the first hop the pattern is `forces`: the source of a signaled edge is a thunk
     ///   whose *result* may now differ, and only its forcers observed that result. Its getters
     ///   observed its body, which nothing here has changed.
@@ -1081,11 +1049,9 @@ impl GraphicalState {
     /// reader at all.
     fn signal(&mut self, counts: &mut Counts, pointer: &Pointer, new_value: &Value_, from: NodeId) {
         let start = (pointer.clone(), self.time.clone());
-        // A reader that could be marked: a get, a force, or an allocation made by a thunk (not the
-        // root's, which is never marked). Counting gets and forces alone left a thunk's allocation
-        // edge unmarked when nothing had yet read the name it allocated: adapton-rs's port of the
-        // sort lost an element after 42 kept removals at 500 elements, K = 1 (its
-        // tests/repair_after_reallocation.rs), the case ^ticket(1048)'s allocation edges are for.
+        // A reader that could be marked: a get, a force, or an allocation made by a thunk (not the root's, which is
+        // never marked). A thunk's allocation counts even when nothing has yet read the name it allocated: left
+        // unmarked, the thunk keeps a stale handle (adapton-rs's tests/repair_after_reallocation.rs is this case).
         let root = Self::root_node();
         let observed = |edge: &Edge| match &edge.action {
             Action::Get(_) | Action::GetAt(..) | Action::Force(..) | Action::ForceBegin(_) => true,
@@ -1121,21 +1087,13 @@ impl GraphicalState {
                     continue; // DT-alreadyDirty
                 }
                 let misaligned = match &edge.action {
-                    // (^ticket(1048)) Nominal Adapton's dirty-paths-in marks allocation edges too (OOPSLA 2015, Figure 6;
-                    // section 5.2: a re-allocation "dirties any incoming edges"): an allocation that recorded other
-                    // contents than the name now holds is misaligned, its source having returned a handle to a name
-                    // another thunk has since allocated otherwise. Repair checks it by consistent-action. Without this,
-                    // report 92's sort lost elements after kept, queried removals (n 300, K 3; n 3000, K 4, #all).
-                    // (only a thunk's allocation: the top level caches nothing, so an editor's own allocation edges need
-                    // no re-check)
-                    Action::Put(allocated) => !forces_only && allocated != new_value && edge.source != Self::root_node(),
-                    Action::Get(seen) => !forces_only && seen != new_value, // misaligned(Space, v)
-                    // a projected get: misaligned only when the part it read differs (or the new contents have no such
-                    // part)
-                    Action::GetAt(seen, proj) => {
-                        !forces_only && super::proj::apply(proj, new_value).as_ref() != Some(seen)
-                    }
+                    // The top level caches nothing, so an editor's own allocation edges need no re-check.
+                    Action::Put(_) if edge.source == root => false,
                     Action::Force(..) | Action::ForceBegin(_) => true, // both patterns match a force
+                    // misaligned(Space, v), for a get; for a thunk's allocation, Nominal Adapton's `dirty-paths-in`
+                    // (a re-allocation "dirties any incoming edges"): its source returned a handle to a name that
+                    // now holds something else.
+                    put_or_get => !forces_only && !put_or_get.holds_of(new_value),
                 };
                 if !misaligned {
                     continue;
@@ -1148,6 +1106,13 @@ impl GraphicalState {
             }
         }
         self.extend_history_with_event(Event::SignalingEnd(from));
+    }
+
+    /// Whether any live edge of `trace` is signaled: the negation of Nominal Adapton's `all-clean-out`.
+    fn any_signaled(&self, trace: &Vector<EdgeId>) -> bool {
+        trace
+            .iter()
+            .any(|id| self.edges.get(id).map_or(false, |e| e.status == Align::Signaled))
     }
 
     /// The edge a repair is checking by forcing its target, if the topmost frame is a repair
@@ -1178,20 +1143,10 @@ impl GraphicalState {
     fn get_node<'a>(&'a self, pointer: &Pointer) -> Res<(NodeId, &'a Node)> {
         if let Some(nodes_by_time) = self.space_time.get(pointer) {
             if let Some(nodes) = nodes_by_time.get(&self.time) {
-                let mut latest: Option<(&MetaTime, &'a Node)> = None;
-                for (m, n) in nodes.iter() {
-                    if let Some((m0, _)) = latest {
-                        if m0.0 <= m.0 {
-                            latest = Some((m, n));
-                        }
-                    } else {
-                        latest = Some((m, n))
-                    }
-                }
-                // `nodes` is a non-empty map, so the loop above found one.
-                let latest = latest.ok_or(Error::UndefinedNow(pointer.clone()))?;
-                let node_id = (pointer.clone(), self.time.clone(), latest.0.clone());
-                Ok((node_id, latest.1))
+                // `nodes` is a non-empty map, so there is a latest.
+                let (meta_time, node) =
+                    Self::latest_version(nodes).ok_or(Error::UndefinedNow(pointer.clone()))?;
+                Ok(((pointer.clone(), self.time.clone(), meta_time.clone()), node))
             } else {
                 let mut time = None;
                 let mut meta_time = None;
@@ -1283,41 +1238,42 @@ impl CacheState for GraphicalState {
         //   (the recipe's meta-moments) and `signal` marks the readers.
         //
         // An undelay re-homes a delayed node and does neither (module notes, item 6).
-        if beh != PutBeh::Undelay {
-            if let Some((old_meta, old_node)) = self.latest_version_at_now(&pointer) {
-                let same = match (&old_node, &new_node) {
-                    (Node::NonThunk(a), Node::NonThunk(b)) => a == b,
-                    (Node::Thunk(a), Node::Thunk(b)) => a.body == b.body && a.space == b.space,
-                    _ => false,
-                };
-                if same && settings.put_matches_equal_values {
-                    if elog_on() { eprintln!("put {:?}: matched, by {:?}", pointer, self.current_node.0); }
-                    counts.put_matched += 1;
-                    if beh == PutBeh::Put {
-                        let target = (pointer, time, old_meta);
-                        let edge_id = self.new_edge_helper(Action::Put(value), target, None)?;
-                        self.extend_history_with_event(Event::AddEdge(edge_id));
-                    }
-                    return Ok(());
+        let superseded = match beh {
+            PutBeh::Undelay => None,
+            PutBeh::Put | PutBeh::Poke => self.latest_version_at_now(&pointer),
+        };
+        if let Some((old_meta, old_node)) = &superseded {
+            let same = match (old_node, &new_node) {
+                (Node::NonThunk(a), Node::NonThunk(b)) => a == b,
+                (Node::Thunk(a), Node::Thunk(b)) => a.body == b.body && a.space == b.space,
+                _ => false,
+            };
+            if same && settings.put_matches_equal_values {
+                if elog_on() { eprintln!("put {:?}: matched, by {:?}", pointer, self.current_node.0); }
+                counts.put_matched += 1;
+                if beh == PutBeh::Put {
+                    let target = (pointer, time, old_meta.clone());
+                    let edge_id = self.new_edge_helper(Action::Put(value), target, None)?;
+                    self.extend_history_with_event(Event::AddEdge(edge_id));
                 }
-                // Before the graph changes, so a refused put leaves no trace of itself.
-                if settings.check_double_use {
-                    if let Err(e) = self.check_double_use(&pointer, &value) {
-                        counts.double_uses += 1;
-                        return Err(e);
-                    }
-                }
-                if elog_on() { eprintln!("put {:?}: new version, by {:?}: {}", pointer, self.current_node.0, if is_thunk { String::from("thunk") } else { short(&value) }); }
-                self.extend_history_with_new_node(&pointer, None, &new_node);
-                let node_id = self.insert_version(&pointer, &time, new_node);
-                self.count_and_link_put(counts, &value, is_thunk, beh, &node_id)?;
-                self.signal(counts, &pointer, &value, node_id);
                 return Ok(());
             }
+            // Before the graph changes, so a refused put leaves no trace of itself.
+            if settings.check_double_use {
+                if let Err(e) = self.check_double_use(&pointer, &value) {
+                    counts.double_uses += 1;
+                    return Err(e);
+                }
+            }
+            if elog_on() { eprintln!("put {:?}: new version, by {:?}: {}", pointer, self.current_node.0, if is_thunk { String::from("thunk") } else { short(&value) }); }
         }
         self.extend_history_with_new_node(&pointer, None, &new_node);
         let node_id = self.insert_version(&pointer, &time, new_node);
-        self.count_and_link_put(counts, &value, is_thunk, beh, &node_id)
+        self.count_and_link_put(counts, &value, is_thunk, beh, &node_id)?;
+        if superseded.is_some() {
+            self.signal(counts, &pointer, &value, node_id);
+        }
+        Ok(())
     }
 
     fn get_pointer(&mut self, pointer: Pointer) -> Res<Value_> {
@@ -1366,9 +1322,8 @@ impl CacheState for GraphicalState {
         counts: &mut Counts,
         pointer: Pointer,
     ) -> Res<ForceBeginResult> {
-        // (^ticket(1020)) the outermost force begins only once the change propagation before it is complete: the
-        // nodes that propagation left unreached are collected here (the end of a repair can leave frames on the stack,
-        // so the collection at its end found none; FUMOLA_GC_LOG showed candidates at every depth but 0)
+        // The outermost force marks where the change propagation it begins will be complete: the stack back at this
+        // depth. (A repair's end can leave frames on the stack, so "the stack is empty" would be the wrong test.)
         if self.propagation_depth.is_none() {
             self.propagation_depth = Some(self.stack.len());
         }
@@ -1384,7 +1339,7 @@ impl CacheState for GraphicalState {
         // A force that repair makes to check one of its edges records no edge of its own: the
         // edge under check already states the dependency, and what repair does is update that
         // edge's status (Nominal Adapton's `Eval-scrubEdge`; the recipe's `CT-dirtyIntoClean`).
-        // Every other force records a new edge from the current node, as before.
+        // Every other force records a new edge from the current node.
         let repairing_for = self.repair_awaiting_edge();
         if repairing_for.is_none() {
             counts.forces += 1;
@@ -1412,11 +1367,7 @@ impl CacheState for GraphicalState {
                 // no dirty edge to follow. Otherwise the thunk is repaired before its result can
                 // be used (the recipe's `IE-cleanForce`: clean first, then read the cache), and
                 // the VM drives that, one `RepairStep` at a time.
-                let signaled = tc.trace.iter().any(|id| {
-                    self.edges
-                        .get(id)
-                        .map_or(false, |e| e.status == Align::Signaled)
-                });
+                let signaled = self.any_signaled(&tc.trace);
                 if elog_on() { eprintln!("force {:?}: {}", node_id.0, if signaled { "repair" } else { "hit" }); }
                 if !signaled {
                     counts.force_begin_cache_hit += 1;
@@ -1453,8 +1404,8 @@ impl CacheState for GraphicalState {
                 counts.force_begin_cache_miss += 1;
                 self.push_stack(FrameKind::Force(node_id.clone(), edge_id));
                 self.current_node = node_id;
-                self.space = tc.space.clone();
-                Ok(ForceBeginResult::CacheMiss(tc.body.clone()))
+                self.space = tc.space;
+                Ok(ForceBeginResult::CacheMiss(tc.body))
             }
         }
     }
@@ -1469,22 +1420,20 @@ impl CacheState for GraphicalState {
             node.set_cache_value(meta_time, value, trace.clone())?;
         }
         let action = node.force_action()?;
-        if true {
-            let node_copy = node.clone();
-            let node_id = self.current_node().clone();
-            self.extend_history_with_node_update(node_id, node_copy);
-        }
+        let node_copy = node.clone();
+        let node_id = self.current_node();
+        self.extend_history_with_node_update(node_id, node_copy);
         self.trace = Vector::new(); // trace was cached above. Now clear it.
         let fr = self.pop_stack()?;
         match fr.kind {
             FrameKind::Force(_node_id, edge_id) => {
                 self.extend_history_with_event(Event::ForceEnd(edge_id.clone()));
                 self.update_edge(&edge_id, action, Some(fr.meta_time))?;
-                // (^ticket(1048)) a thunk that ends with a signaled edge in its own trace -- one of its dependencies was
+                // A thunk that ends with a signaled edge in its own trace -- one of its dependencies was
                 // re-allocated with new contents while it ran, after it had used it -- has a result built on a stale
                 // value: Nominal Adapton's all-clean-out does not hold. Its demand edge stays signaled, so its forcer
                 // sees it (at its own end, or in its repair's walk) instead of taking the value as aligned.
-                if trace.iter().any(|id| self.edges.get(id).map_or(false, |e| e.status == Align::Signaled)) {
+                if self.any_signaled(&trace) {
                     if elog_on() { eprintln!("force end {:?}: dirty at its end; demand edge left signaled", fr.current_node.0); }
                     self.set_status(&edge_id, Align::Signaled);
                 }
@@ -1533,67 +1482,34 @@ impl CacheState for GraphicalState {
                 continue;
             }
             match edge.action.clone() {
-                // Nominal Adapton's consistent-action for an allocation: what it allocated is what the name holds now
-                Action::Put(allocated) => {
-                    let current = {
-                        let (_, target) = self.get_node(&edge.target.0)?;
-                        target.get_value()?
-                    };
-                    if current == allocated {
-                        self.set_status(&edge_id, Align::Aligned);
-                        counts.edges_aligned += 1;
-                        rf.index += 1;
-                    } else {
-                        rf.misaligned = true;
-                    }
+                // A force edge needs its target brought up to date before the comparison, and that may run Fumola
+                // code: pause, and let the VM force it.
+                Action::Force(_, seen) => {
+                    rf.awaiting = Some((edge_id, seen));
+                    self.replace_repair_frame(rf);
+                    return Ok(RepairStep::Force(edge.target.0));
                 }
-                Action::Get(seen) => {
-                    // The recipe's `CT-dirtyIntoClean` asks `clean(qq)` of the target first and
-                    // has no rule for a non-thunk `qq`; this is that rule: nothing to do.
-                    let current = {
-                        let (_, target) = self.get_node(&edge.target.0)?;
-                        target.get_value()?
-                    };
-                    if current == seen {
-                        self.set_status(&edge_id, Align::Aligned); // line 12 equal: CT-dirtyIntoClean
+                // A force that never completed recorded no value to compare against.
+                Action::ForceBegin(_) => rf.misaligned = true,
+                // A put or a get targets a cell, so there is nothing to bring up to date first (the recipe's
+                // `CT-dirtyIntoClean` asks `clean(qq)` of the target and has no rule for a non-thunk `qq`; this is
+                // that rule). Only the comparison of line 12 remains: `consistent-action`.
+                action => {
+                    let current = self.get_node(&edge.target.0)?.1.get_value()?;
+                    if action.holds_of(&current) {
+                        self.set_status(&edge_id, Align::Aligned); // CT-dirtyIntoClean
                         counts.edges_aligned += 1;
                         rf.index += 1;
                     } else {
                         rf.misaligned = true; // CT-misaligned
                     }
                 }
-                Action::GetAt(seen, proj) => {
-                    // the same, comparing only the part the get read
-                    let current = {
-                        let (_, target) = self.get_node(&edge.target.0)?;
-                        target.get_value()?
-                    };
-                    if super::proj::apply(&proj, &current).as_ref() == Some(&seen) {
-                        self.set_status(&edge_id, Align::Aligned);
-                        counts.edges_aligned += 1;
-                        rf.index += 1;
-                    } else {
-                        rf.misaligned = true;
-                    }
-                }
-                Action::Force(_, seen) => {
-                    rf.awaiting = Some((edge_id, seen));
-                    self.replace_repair_frame(rf);
-                    return Ok(RepairStep::Force(edge.target.0));
-                }
-                Action::ForceBegin(_) => {
-                    // A force that never completed recorded no value to compare against.
-                    rf.misaligned = true;
-                }
             }
         }
-        // (^ticket(1048)) Nominal Adapton's force needs all-clean-out at its end, not only a walk that passed every edge
-        // once: a re-evaluation further along the walk can re-allocate a name with new contents and signal edges this
-        // walk had already found aligned (a merge's rest thunk moving between allocators). Then walk again from the
-        // start. Without this, report 92's sort kept a stale output chunk after two kept removals (n 200, K 1).
-        if !rf.misaligned
-            && rf.trace.iter().any(|id| self.edges.get(id).map_or(false, |e| e.status == Align::Signaled))
-        {
+        // Nominal Adapton's force needs all-clean-out at its end, not only a walk that passed every edge once: a
+        // re-evaluation further along the walk can re-allocate a name with new contents and signal edges this walk had
+        // already found aligned (a merge's rest thunk moving between allocators). Then walk again from the start.
+        if !rf.misaligned && self.any_signaled(&rf.trace) {
             if elog_on() { eprintln!("repair {:?}: edges signaled again during the walk; walking again", rf.node_id.0); }
             rf.index = 0;
             self.replace_repair_frame(rf);
@@ -1657,10 +1573,10 @@ impl CacheState for GraphicalState {
             _ => return Err(Error::Internal(line!())),
         };
         let (edge_id, seen) = rf.awaiting.take().ok_or(Error::Internal(line!()))?;
-        // (^ticket(1048)) the target is up to date only if its own trace is all clean now (all-clean-out)
+        // The target is up to date only if its own trace is all clean now (all-clean-out).
         let target_dirty = match self.edges.get(&edge_id).map(|e| e.target.0.clone()) {
             Some(p) => match self.get_node(&p) {
-                Ok((_, Node::Thunk(t))) => t.trace.iter().any(|id| self.edges.get(id).map_or(false, |e| e.status == Align::Signaled)),
+                Ok((_, Node::Thunk(t))) => self.any_signaled(&t.trace),
                 _ => false,
             },
             None => false,
@@ -1740,7 +1656,7 @@ impl CacheState for GraphicalState {
     }
 }
 
-/// (^ticket(1020)) the length of a value's JSON, written to a counter, not a buffer
+/// The length of a value's JSON, written to a counter, not a buffer.
 pub mod erased_size {
     pub trait Ser {
         fn json_len_dyn(&self) -> usize;
