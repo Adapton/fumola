@@ -460,6 +460,17 @@ impl GraphicalState {
             node,
         });
     }
+    /// The edge as it now stands, into the history's edges.
+    fn extend_history_with_edge(&mut self, edge_id: &EdgeId, edge: &Edge) {
+        if !history_on() {
+            return;
+        }
+        self.history.edges.push_back(EdgeHistoryItem {
+            meta_time: self.meta_time.clone(),
+            edge_id: edge_id.clone(),
+            edge: edge.clone(),
+        });
+    }
     fn extend_history_with_edge_update(&mut self, edge_id: EdgeId) -> Res<()> {
         if !history_on() {
             return Ok(());
@@ -470,11 +481,7 @@ impl GraphicalState {
             .ok_or(Error::Internal(line!()))?
             .clone();
         self.extend_history_with_event(Event::UpdateEdge(edge_id.clone()));
-        self.history.edges.push_back(EdgeHistoryItem {
-            meta_time: self.meta_time.clone(),
-            edge_id,
-            edge,
-        });
+        self.extend_history_with_edge(&edge_id, &edge);
         Ok(())
     }
     fn extend_history_with_new_node(&mut self, p: &Pointer, t: Option<&Time>, n: &Node) {
@@ -582,13 +589,7 @@ impl GraphicalState {
             // Every edge is made aligned: it records what it observed just now.
             status: Align::Aligned,
         };
-        if history_on() {
-            self.history.edges.push_back(EdgeHistoryItem {
-                meta_time: self.meta_time.clone(),
-                edge_id: id.clone(),
-                edge: edge.clone(),
-            });
-        }
+        self.extend_history_with_edge(&id, &edge);
         self.edges.insert(id.clone(), edge);
         Ok(id)
     }
@@ -821,13 +822,7 @@ impl GraphicalState {
             Align::Aligned => Event::EdgeAligned(edge_id.clone()),
         };
         self.extend_history_with_event(event);
-        if history_on() {
-            self.history.edges.push_back(EdgeHistoryItem {
-                meta_time: self.meta_time.clone(),
-                edge_id: edge_id.clone(),
-                edge,
-            });
-        }
+        self.extend_history_with_edge(edge_id, &edge);
     }
 
     /// (^ticket(1020); Matthew, 2026-12-12: "do we have a way to remove cached items with ref count of zero?"; "we should
