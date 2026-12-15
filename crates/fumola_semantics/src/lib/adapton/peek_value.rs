@@ -249,6 +249,22 @@ impl PeekValue for Event {
                 (node_id.into_value_(), outcome.into_value_()).into_value_(),
             ),
             Event::EdgeAligned(edge_id) => variant("edgeAligned", edge_id.into_value_()),
+            Event::TimeBegin(label) => variant("timeBegin", Value::Text(label.into()).share()),
+            Event::TimeEnd(label, counts) => variant(
+                "timeEnd",
+                Value::Tuple(crate::tup![
+                    Value::Text(label.into()).share(),
+                    Value::Array(
+                        fumola_syntax::ast::Mut::Const,
+                        counts
+                            .iter()
+                            .map(|n| Value::Nat((*n).into()).share())
+                            .collect(),
+                    )
+                    .share()
+                ])
+                .share(),
+            ),
         }
     }
 }

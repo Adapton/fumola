@@ -1,0 +1,295 @@
+import A "../system/adapton";
+import Prim "../system/prim";
+import M "levelTree";
+import List "List";
+
+/// A list-tree incremental isomorphism (adapton-ml: `List_tree`; adapton-rs: `src/list_tree.rs`; the consensus
+/// experiments `listtree-list` and `listtree-tree`, Adapton/adapton-consensus#9).
+///
+///    A list of named cells (`List`) becomes a chunked level tree, and the tree becomes a chunk stream and an output
+/// level tree again, each by a DCG: an edit to the list repairs the tree, and an edit to the tree repairs what is made
+/// from it. The tree also has edits of its own (`remove`, `replace`), which put exactly the cells that editing the list
+/// and building the tree again from scratch would hold.
+///
+///    The chunked level tree of a list, from scratch:
+///    - the chunks: the list cut before each element whose symbol has whole level K or above, except the first. A
+///      chunk's head is its first element; its leaf is the cell `head-leaf`, holding `#element {symbol = head; element}`,
+///      the element the chunk, an array of (symbol, element).
+///    - the tree over the chunks: the first chunk's leaf leftmost, and for each later chunk a node `head-binary`, its
+///      right side beginning with that chunk; the highest level at the root, the earlier of equal levels above
+///      (`levelTree.fumola`'s `fromList`, a chunk where it took an element).
+///
+///    Every function here is adapton-ml's, thunk for thunk and read for read, with the same names. A thunk's closure
+/// holds the variables its body names, so each body names exactly what adapton-ml's memo argument holds.
+module {
+
+  public type Chunk<X> = [(Symbol, X)];
+  public type Tree<X> = M.LevelTree<Chunk<X>>;
+  public type Tree_<X> = M.LevelTree_<Chunk<X>>;
+
+  func boundary(k : Nat, s : Symbol) : Bool {
+    Prim.symbolLevel(s) >= k * 262144
+  };
+
+  func levelLte(level : Nat, parent : ?Nat) : Bool {
+    switch parent { case null true; case (?p) level <= p }
+  };
+
+  // ---- list to tree
+
+  /// The chunk that begins with the list cell `c`: its elements, read one cell at a time up to the next boundary (that
+  /// cell read too, to see where the chunk ends), and the cell after the chunk.
+  func readChunk<X>(k : Nat, c : { element : X; symbol : Symbol; next : List.List_<X> }) : (Chunk<X>, List.List_<X>) {
+    readChunkFrom(k, c.next, [(c.symbol, c.element)])
+  };
+  func readChunkFrom<X>(k : Nat, next : List.List_<X>, acc : Chunk<X>) : (Chunk<X>, List.List_<X>) {
+    switch (@ next) {
+      case (?d) {
+        if (boundary(k, d.symbol)) (acc, next)
+        else readChunkFrom(k, d.next, prim "arrayPushBack" (acc, (d.symbol, d.element)))
+      };
+      case null (acc, next);
+    }
+  };
+
+  /// `levelTree.fumola`'s `fromListRec`, a chunk where it took an element: `left` the tree so far, the rest of the list
+  /// in the cell `list`; the chunks whose heads are at `parentLevel` or below join `left`, and the first above it stops.
+  func fromListRec<X>(k : Nat, list : List.List_<X>, left : Tree_<X>, parentLevel : ?Nat, nil : List.List_<X>)
+    : (Tree_<X>, List.List_<X>) {
+    switch (@ list) {
+      case null (left, nil);
+      case (?c) {
+        let symbol = c.symbol;
+        let level = Prim.symbolLevel symbol;
+        if (levelLte(level, parentLevel)) {
+          let (chunk, rest) = readChunk(k, c);
+          let rightLeft = symbol-`leaf := #element { symbol; element = chunk };
+          let (right, next) = force (symbol-`rec1 := thunk { fromListRec(k, rest, rightLeft, ?level, nil) });
+          let left2 = symbol-`binary := #binary { symbol; level; left; right };
+          force (symbol-`rec2 := thunk { fromListRec(k, next, left2, parentLevel, nil) })
+        } else {
+          (left, list)
+        }
+      };
+    }
+  };
+
+  /// The chunked level tree of the list in the cell `head`, chunked at whole level `k`.
+  public func fromList<X>(k : Nat, head : List.List_<X>) : ?Tree_<X> {
+    switch (@ head) {
+      case null null;
+      case (?c) {
+        let nil = `(nilList) := null;
+        let (chunk, rest) = readChunk(k, c);
+        let symbol = c.symbol;
+        let leaf = symbol-`leaf := #element { symbol; element = chunk };
+        let (tree, _) = fromListRec(k, rest, leaf, null, nil);
+        ?tree
+      };
+    }
+  };
+
+  // ---- tree to stream to tree: the output
+
+  /// The name of the end of every stream (one quotation, so that every use names the same symbol).
+  let nilName = `(nilChunks);
+
+  /// Make the stream's end, `(nilChunks)`, once, outside any space, before the output.
+  public func makeNil<X>() : M.ChunkList_<X> {
+    nilName := thunk { null }
+  };
+
+  func swapPairs<X>(a : Chunk<X>, i : Nat, acc : [(X, Symbol)]) : [(X, Symbol)] {
+    if (i >= a.size()) acc else swapPairs(a, i + 1, prim "arrayPushBack" (acc, (a[i].1, a[i].0)))
+  };
+
+  /// A leaf: its chunk as one stream cell, the elements as (element, symbol), as the merge sort's output chunks are.
+  func streamLeaf<X>(head : Symbol, chunk : Chunk<X>) : M.ChunkList<X> {
+    ?{ chunk = swapPairs(chunk, 0, []); name = head; next = A.pointer(nilName) }
+  };
+
+  /// `xs` then `ys`, lazily: each cell of `xs` again, its rest a thunk named by its chunk's name (in the node's space),
+  /// holding the cell and `ys`.
+  public func append<X>(xs : M.ChunkList<X>, ys : M.ChunkList<X>) : M.ChunkList<X> {
+    switch xs {
+      case null ys;
+      case (?c) {
+        let name = c.name;
+        ?{ chunk = c.chunk; name; next = name := thunk { appendRest(c, ys) } }
+      };
+    }
+  };
+  func appendRest<X>(c : M.ChunkCell<X>, ys : M.ChunkList<X>) : M.ChunkList<X> {
+    append(force(c.next), ys)
+  };
+
+  /// A node: within the space `append(symbol)`, as lazyMergeSort's merges run within `merge-symbol`.
+  func streamBinary<X>(symbol : Symbol, xs : M.ChunkList<X>, ys : M.ChunkList<X>) : M.ChunkList<X> {
+    do within space (`append(symbol)) { append(xs, ys) }
+  };
+
+  /// The tree's elements as a chunk stream: `reduceUp` with a leaf a stream cell and a node an append.
+  public func stream<X>(t : ?Tree_<X>) : M.ChunkList<X> {
+    switch t {
+      case null null;
+      case (?r) M.reduceUp(@ r, null, streamLeaf, streamBinary);
+    }
+  };
+
+  /// The output: the level tree over the stream, as the merge sort makes its output (`chunkStreamTree`).
+  public func outTree<X>(t : ?Tree_<X>) : ?M.LevelTree_<[(X, Symbol)]> {
+    M.chunkStreamTree(stream(t))
+  };
+
+  /// The elements of an output tree, in order, read with `peek`: a correctness check, outside the semantics, recording
+  /// nothing.
+  public func peekVals<X>(t : ?M.LevelTree_<[(X, Symbol)]>) : [X] {
+    switch t { case null []; case (?r) peekValsRec(r, []) }
+  };
+  func peekValsRec<X>(t : M.LevelTree_<[(X, Symbol)]>, acc : [X]) : [X] {
+    switch (A.peek(t)) {
+      case (?(#element(e))) firsts(e.element, 0, acc);
+      case (?(#binary(b))) peekValsRec(b.right, peekValsRec(b.left, acc));
+      case _ acc;
+    }
+  };
+  func firsts<X>(a : [(X, Symbol)], i : Nat, acc : [X]) : [X] {
+    if (i >= a.size()) acc else firsts(a, i + 1, prim "arrayPushBack" (acc, a[i].0))
+  };
+
+  // ---- the tree's edits
+
+  /// A step down from a node: the node's cell, what it held, and the side taken.
+  public type Step<X> = { at : Tree_<X>; node : M.Binary<Chunk<X>>; wentLeft : Bool };
+
+  /// Put `sub` where the last step of `path` (the nearest first) led, or in `root` when the path is empty.
+  func replaceChild<X>(root : Pointer<?Tree_<X>>, path : [Step<X>], sub : Tree_<X>) {
+    if (path.size() == 0) {
+      root := ?sub
+    } else {
+      let st = path[0];
+      let b = st.node;
+      if (st.wentLeft) {
+        st.at := #binary { symbol = b.symbol; level = b.level; left = sub; right = b.right }
+      } else {
+        st.at := #binary { symbol = b.symbol; level = b.level; left = b.left; right = sub }
+      }
+    }
+  };
+
+  /// The two sides joined, the first chunk of `r` dropped and `tail` (what remains of it) appended to the last chunk of
+  /// `l`; of two nodes the higher level is above, the earlier (in `l`) of equal levels; the cell of the result. (`l` is
+  /// read first, then `r`.)
+  func join<X>(l : Tree_<X>, r : Tree_<X>, tail : Chunk<X>) : Tree_<X> {
+    let ln = @ l;
+    let rn = @ r;
+    switch ln {
+      case (#element(a)) {
+        switch rn {
+          case (#element(_)) {
+            l := #element { symbol = a.symbol; element = prim "arrayConcat" (a.element, tail) };
+            l
+          };
+          case (#binary(y)) joinRight(l, r, y, tail);
+          case _ { assert false; l };
+        }
+      };
+      case (#binary(x)) {
+        let above = switch rn { case (#binary(y)) x.level >= y.level; case _ true };
+        if above {
+          let right = join(x.right, r, tail);
+          l := #binary { symbol = x.symbol; level = x.level; left = x.left; right };
+          l
+        } else {
+          switch rn {
+            case (#binary(y)) joinRight(l, r, y, tail);
+            case _ { assert false; l };
+          }
+        }
+      };
+      case _ { assert false; l };
+    }
+  };
+  func joinRight<X>(l : Tree_<X>, r : Tree_<X>, y : M.Binary<Chunk<X>>, tail : Chunk<X>) : Tree_<X> {
+    let left = join(l, y.left, tail);
+    r := #binary { symbol = y.symbol; level = y.level; left; right = y.right };
+    r
+  };
+
+  /// The cells of the first chunk of `t`.
+  func firstChunk<X>(t : Tree_<X>) : Chunk<X> {
+    switch (@ t) {
+      case (#element(e)) e.element;
+      case (#binary(b)) firstChunk(b.left);
+      case _ [];
+    }
+  };
+
+  func without<X>(a : Chunk<X>, s : Symbol, i : Nat, acc : Chunk<X>) : Chunk<X> {
+    if (i >= a.size()) acc else without(a, s, i + 1, if (a[i].0 == s) acc else prim "arrayPushBack" (acc, a[i]))
+  };
+  func replaced<X>(a : Chunk<X>, s : Symbol, x : X, i : Nat, acc : Chunk<X>) : Chunk<X> {
+    if (i >= a.size()) acc
+    else replaced(a, s, x, i + 1, prim "arrayPushBack" (acc, if (a[i].0 == s) (a[i].0, x) else a[i]))
+  };
+
+  /// Remove the element named `s` from the tree in `root`, as removing it from the list and building the tree again
+  /// would leave it. `pos` gives each symbol's position in the list; a first chunk renamed gets its leaf within `sp`.
+  public func remove<X>(pos : Symbol -> Nat, sp : Symbol, root : Pointer<?Tree_<X>>, s : Symbol) {
+    let ps = pos(s);
+    switch (@ root) {
+      case null {};
+      case (?t) removeAt(pos, sp, root, s, ps, t, []);
+    }
+  };
+  func removeAt<X>(pos : Symbol -> Nat, sp : Symbol, root : Pointer<?Tree_<X>>, s : Symbol, ps : Nat, t : Tree_<X>,
+                   path : [Step<X>]) {
+    switch (@ t) {
+      case (#binary(b)) {
+        if (b.symbol == s) {
+          // s heads a chunk after the first: its node goes, and the rest of its chunk joins the chunk before
+          let first = firstChunk(b.right);
+          let tail = prim "arraySlice" (first, 1, first.size());
+          replaceChild(root, path, join(b.left, b.right, tail))
+        } else {
+          let wentLeft = ps < pos(b.symbol);
+          removeAt(pos, sp, root, s, ps, if wentLeft b.left else b.right,
+                   prim "arrayConcat" ([{ at = t; node = b; wentLeft }], path))
+        }
+      };
+      case (#element(e)) {
+        if (e.symbol != s) {
+          t := #element { symbol = e.symbol; element = without(e.element, s, 0, []) }
+        } else if (e.element.size() > 1) {
+          // s heads the first chunk: the chunk is named for its next element now
+          let symbol = e.element[1].0;
+          let rest = prim "arraySlice" (e.element, 1, e.element.size());
+          let leaf = do within space (sp) { symbol-`leaf := #element { symbol; element = rest } };
+          replaceChild(root, path, leaf)
+        } else if (path.size() == 0) {
+          root := null
+        } else {
+          // s was the first chunk, alone: the next chunk is first now, and its node goes
+          replaceChild(root, prim "arraySlice" (path, 1, path.size()), path[0].node.right)
+        }
+      };
+      case _ {};
+    }
+  };
+
+  /// Replace the element named `s` in the tree in `root` with `x`.
+  public func replace<X>(pos : Symbol -> Nat, root : Pointer<?Tree_<X>>, s : Symbol, x : X) {
+    let ps = pos(s);
+    switch (@ root) {
+      case null {};
+      case (?t) replaceAt(pos, s, ps, x, t);
+    }
+  };
+  func replaceAt<X>(pos : Symbol -> Nat, s : Symbol, ps : Nat, x : X, t : Tree_<X>) {
+    switch (@ t) {
+      case (#binary(b)) replaceAt(pos, s, ps, x, if (ps < pos(b.symbol)) b.left else b.right);
+      case (#element(e)) { t := #element { symbol = e.symbol; element = replaced(e.element, s, x, 0, []) } };
+      case _ {};
+    }
+  };
+}

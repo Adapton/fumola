@@ -277,9 +277,12 @@ impl CacheState for SimpleState {
                 && !settings.force_begin_always_misses
             {
                 counts.force_begin_cache_hit += 1;
+                counts.forces += 1;
+                counts.reuses += 1;
                 Ok(ForceBeginResult::CacheHit(MetaTime::new(), cache_value))
             } else {
                 counts.force_begin_cache_miss += 1;
+                counts.forces += 1;
                 self.push_stack();
                 self.thunk_pointer = Some(pointer);
                 self.space = tc.space.clone();

@@ -137,6 +137,11 @@ pub enum Event {
     /// An edge a repair found consistent again and marked `Aligned` (Algorithm 1 line 9, when
     /// line 12 finds the values equal; Nominal Adapton's `Eval-scrubEdge`).
     EdgeAligned(EdgeId),
+    /// A timed span begins here (`State::time_begin`, adapton.fumola's `timeBegin`): its label. It takes no meta-time.
+    TimeBegin(String),
+    /// The timed span ends here, with what the engine counted within it: puts, gets, forces, misses, re-evaluations,
+    /// reuses (the consensus standard's third part). It takes no meta-time.
+    TimeEnd(String, Vec<u64>),
 }
 
 /// How a repair ended.
@@ -418,6 +423,10 @@ fn short(v: &Value_) -> String {
 }
 
 impl GraphicalState {
+    /// A timed span's begin or end, at the current meta-time (taking none of its own).
+    pub fn log_span_event(&mut self, ev: Event) {
+        self.extend_history_with_event(ev)
+    }
     fn extend_history_with_event(&mut self, ev: Event) {
         if !history_on() {
             return;
@@ -1377,6 +1386,9 @@ impl CacheState for GraphicalState {
         // edge's status (Nominal Adapton's `Eval-scrubEdge`; the recipe's `CT-dirtyIntoClean`).
         // Every other force records a new edge from the current node, as before.
         let repairing_for = self.repair_awaiting_edge();
+        if repairing_for.is_none() {
+            counts.forces += 1;
+        }
         let cached = if settings.force_begin_always_misses {
             None
         } else {
@@ -1408,6 +1420,7 @@ impl CacheState for GraphicalState {
                 if elog_on() { eprintln!("force {:?}: {}", node_id.0, if signaled { "repair" } else { "hit" }); }
                 if !signaled {
                     counts.force_begin_cache_hit += 1;
+                    counts.reuses += 1;
                     self.extend_history_with_event(Event::ForceEnd(edge_id));
                     self.collect_unreached();
                     Ok(ForceBeginResult::CacheHit(cache_meta, cache_value))
@@ -1593,6 +1606,7 @@ impl CacheState for GraphicalState {
             };
             self.pop_stack()?;
             if elog_on() { eprintln!("repair {:?}: aligned", rf.node_id.0); }
+            counts.reuses += 1;
             self.extend_history_with_event(Event::RepairEnd(rf.node_id, RepairOutcome::Aligned));
             self.extend_history_with_event(Event::ForceEnd(rf.demand_edge));
             self.collect_unreached();

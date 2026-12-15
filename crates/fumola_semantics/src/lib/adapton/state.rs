@@ -24,6 +24,8 @@ pub struct State {
     inner: InnerState,
     settings: Settings,
     counts: Counts,
+    /// The open timed spans, innermost last: each label, the clock at its start (microseconds) and the counts then.
+    spans: Vec<(String, u64, [u64; 6])>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -52,6 +54,12 @@ pub struct Counts {
     pub reevaluations: u64,
     /// Puts refused because one evaluation had used the name for something else.
     pub double_uses: u64,
+    /// The program's own forces: every force but those a repair makes to check one of its edges (adapton-lean's
+    /// `E-force` and `E-forceAt`; adapton-ml's `forces`). A timed span's third count.
+    pub forces: u64,
+    /// Forces answered from a cached result, every input unchanged: a hit with a clean trace, or a repair that
+    /// realigned every edge (adapton-lean's `Force-hit` and `Repair-aligned`). A timed span's sixth count.
+    pub reuses: u64,
 }
 
 impl Counts {
@@ -74,6 +82,8 @@ impl Counts {
             edges_aligned: 0,
             reevaluations: 0,
             double_uses: 0,
+            forces: 0,
+            reuses: 0,
         }
     }
 }
@@ -178,6 +188,55 @@ impl State {
             InnerState::Simple(_) => Strategy::Simple,
             InnerState::Graphical(_) => Strategy::Graphical,
         }
+    }
+}
+
+/// Timed spans (the consensus standard's version 3; adapton-ml's `Engine.time_begin`, `time_end`): a span's begin and
+/// end are history events, `TimeBegin` and `TimeEnd`, at their place in the history and taking no meta-time, so every
+/// implementation times the same spans; the end carries what the engine counted within the span. With no history
+/// (FUMOLA_PERF=1), a span only reads the clock.
+impl State {
+    /// What a span's end reports, as counted so far: puts (new or matched, not pokes), gets (plain and projected), the
+    /// program's own forces, misses (bodies run for want of a result, repairs' forces included), re-evaluations, reuses.
+    fn span_counts(&self) -> [u64; 6] {
+        let c = &self.counts;
+        [
+            c.put,
+            c.get,
+            c.forces,
+            c.force_begin_cache_miss,
+            c.reevaluations,
+            c.reuses,
+        ]
+    }
+
+    /// A timed span begins, the clock reading `now` (microseconds).
+    pub fn time_begin(&mut self, label: String, now: u64) {
+        if let InnerState::Graphical(g) = &mut self.inner {
+            g.log_span_event(graphical::Event::TimeBegin(label.clone()));
+        }
+        let c = self.span_counts();
+        self.spans.push((label, now, c));
+    }
+
+    /// The span named `label`, the innermost open one, ends, the clock reading `now`; its `TimeEnd` event carries the
+    /// counts within it. Answers the span's microseconds.
+    pub fn time_end(&mut self, label: String, now: u64) -> Res<u64> {
+        match self.spans.last() {
+            Some((l, _, _)) if *l == label => {}
+            _ => return Err(Error::Internal(line!())),
+        }
+        let (_, t0, c0) = self.spans.pop().ok_or(Error::Internal(line!()))?;
+        let c = self.span_counts();
+        let counts: Vec<u64> = c
+            .iter()
+            .zip(c0.iter())
+            .map(|(a, b)| a.saturating_sub(*b))
+            .collect();
+        if let InnerState::Graphical(g) = &mut self.inner {
+            g.log_span_event(graphical::Event::TimeEnd(label, counts));
+        }
+        Ok(now.saturating_sub(t0))
     }
 }
 
@@ -312,6 +371,7 @@ impl AdaptonState for State {
             inner,
             settings: Settings::new(),
             counts: Counts::new(),
+            spans: Vec::new(),
         }
     }
 

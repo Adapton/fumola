@@ -350,6 +350,8 @@ impl ToDoc for PrimFunction {
             PrimFunction::SymbolPrintHash => str("\"symbolPrintHash\""),
             PrimFunction::SymbolOfText => str("\"symbolOfText\""),
             PrimFunction::AdaptonGetAt => str("\"adaptonGetAt\""),
+            PrimFunction::AdaptonTimeBegin => str("\"adaptonTimeBegin\""),
+            PrimFunction::AdaptonTimeEnd => str("\"adaptonTimeEnd\""),
         }
     }
 }
