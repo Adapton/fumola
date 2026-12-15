@@ -28,7 +28,7 @@ pub struct State {
     spans: Vec<(String, u64, [u64; 6])>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Counts {
     pub cells: u64,
     pub non_thunk_cells: u64,
@@ -64,27 +64,7 @@ pub struct Counts {
 
 impl Counts {
     pub fn new() -> Self {
-        Counts {
-            cells: 0,
-            non_thunk_cells: 0,
-            thunk_cells: 0,
-            put: 0,
-            put_delay: 0,
-            get: 0,
-            force_begin: 0,
-            force_end: 0,
-            force_begin_cache_hit: 0,
-            force_begin_cache_miss: 0,
-            put_matched: 0,
-            signalings: 0,
-            edges_signaled: 0,
-            repairs: 0,
-            edges_aligned: 0,
-            reevaluations: 0,
-            double_uses: 0,
-            forces: 0,
-            reuses: 0,
-        }
+        Self::default()
     }
 }
 
@@ -242,29 +222,15 @@ impl State {
 
 impl State {
     fn put_reserved_symbol(&mut self, symbol: ReservedSymbol, value: Value_) -> Res<()> {
-        match symbol {
-            ReservedSymbol::SettingsForceBeginAlwaysMisses => {
-                self.settings.force_begin_always_misses =
-                    value.as_ref().into_bool_or(Error::TypeMismatch(line!()))?;
-                Ok(())
-            }
-            ReservedSymbol::SettingsForceEndForgetsResult => {
-                self.settings.force_end_forgets_result =
-                    value.as_ref().into_bool_or(Error::TypeMismatch(line!()))?;
-                Ok(())
-            }
-            ReservedSymbol::SettingsPutMatchesEqualValues => {
-                self.settings.put_matches_equal_values =
-                    value.as_ref().into_bool_or(Error::TypeMismatch(line!()))?;
-                Ok(())
-            }
-            ReservedSymbol::SettingsCheckDoubleUse => {
-                self.settings.check_double_use =
-                    value.as_ref().into_bool_or(Error::TypeMismatch(line!()))?;
-                Ok(())
-            }
-            _ => Err(Error::CannotPutReadOnlyReservedSymbol(symbol)),
-        }
+        let setting = match symbol {
+            ReservedSymbol::SettingsForceBeginAlwaysMisses => &mut self.settings.force_begin_always_misses,
+            ReservedSymbol::SettingsForceEndForgetsResult => &mut self.settings.force_end_forgets_result,
+            ReservedSymbol::SettingsPutMatchesEqualValues => &mut self.settings.put_matches_equal_values,
+            ReservedSymbol::SettingsCheckDoubleUse => &mut self.settings.check_double_use,
+            _ => return Err(Error::CannotPutReadOnlyReservedSymbol(symbol)),
+        };
+        *setting = value.as_ref().into_bool_or(Error::TypeMismatch(line!()))?;
+        Ok(())
     }
 
     fn get_reserved_symbol(&mut self, symbol: ReservedSymbol) -> Res<Value_> {
