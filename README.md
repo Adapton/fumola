@@ -67,6 +67,31 @@ cargo run -- eval 'import G "fumola/examples/gcd"; G.gcd(12, 18)' \
 > directly; the browser console on the site above is the easiest place to try
 > the full set.
 
+## Crossover plots
+
+How many edits pay for building the demanded computation graph? These
+[Hazel report 92](https://matthewhammer.org/hazel/reports/092/#figure-2)
+plots compare compiled Fumola’s incremental merge sort with a fresh array
+sort after every removal. The dashed orange line is the fresh sort. Each
+blue line includes the initial build and subsequent repairs at one demand.
+Darker lines request more output. K controls chunking.
+
+| 50,000 values · K = 8 | 50,000 values · K = 12 |
+|---|---|
+| ![50,000 values at K 8](docs/report92/figure-2.svg) | ![50,000 values at K 12](docs/report92/figure-3.svg) |
+| **100,000 values · K = 8** | **100,000 values · K = 12** |
+| ![100,000 values at K 8](docs/report92/figure-6.svg) | ![100,000 values at K 12](docs/report92/figure-7.svg) |
+
+At [100,000 values and K = 12](https://matthewhammer.org/hazel/reports/092/#figure-7),
+the estimated crossover was **0.73 edits** for the first chunk and **2.71 edits**
+for full demand. Fractional counts are intersections of timing lines.
+Only full demand asks both sides for the complete sorted output.
+
+These are report 92’s December 12, 2026 measurements, medians of three rounds
+from runs [49037427587](https://github.com/Adapton/fumola/actions/runs/49037427587)
+and [49037429860](https://github.com/Adapton/fumola/actions/runs/49037429860).
+Figures 2, 3, 6 and 7 are reproduced here as standalone SVGs.
+
 ## Tests
 
 Exactly what CI runs, in order:
