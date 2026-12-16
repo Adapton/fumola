@@ -141,6 +141,49 @@ module {
     M.chunkStreamTree(stream(t))
   };
 
+  // ---- the merge sort: the same shape, a merge where the append was
+
+  /// A leaf: its chunk sorted (`levelTree.fumola`'s leaf sort, the thunk `chunkSort(head)`), its end `(nilChunks)`.
+  func sortLeaf<X>(le : (X, X) -> Bool, head : Symbol, chunk : Chunk<X>) : M.ChunkList<X> {
+    M.chunkLeafSortedBy(head, chunk, A.pointer(nilName), le)
+  };
+
+  /// A node: its sides' sorted streams merged lazily (`levelTree.fumola`'s chunk merge), within `cmerge(symbol)`.
+  func sortBinary<X>(k : Nat, le : (X, X) -> Bool, symbol : Symbol, xs : M.ChunkList<X>, ys : M.ChunkList<X>)
+    : M.ChunkList<X> {
+    do within space (`cmerge(symbol)) { M.chunkMergeStreamsBy(xs, ys, k, A.pointer(nilName), le) }
+  };
+
+  /// `reduceUp` with `k` and `le` passed along, inside each node's thunk (adapton-ml's `reduce_env`): the functions stay
+  /// static, and a node's thunk, named by its symbol, holds the node, `k` and `le`. The left side first.
+  func reduceSort<X>(t : M.LevelTree<Chunk<X>>, k : Nat, le : (X, X) -> Bool) : M.ChunkList<X> {
+    switch t {
+      case (#empty) null;
+      case (#element(e)) sortLeaf(le, e.symbol, e.element);
+      case (#binary(b)) force (b.symbol := thunk { reduceSortGap(b, k, le) });
+    }
+  };
+  func reduceSortGap<X>(b : M.Binary<Chunk<X>>, k : Nat, le : (X, X) -> Bool) : M.ChunkList<X> {
+    let l = reduceSort(@(b.left), k, le);
+    let r = reduceSort(@(b.right), k, le);
+    sortBinary(k, le, b.symbol, l, r)
+  };
+
+  /// The tree's elements sorted, as a chunk stream: `reduceUp`, each leaf's chunk sorted, each node merging its sides
+  /// lazily, the merged stream cut again into chunks at whole level `k`. `le(a, b)` when `a` may come before `b`; the
+  /// sort is stable.
+  public func sortedStream<X>(k : Nat, le : (X, X) -> Bool, t : ?Tree_<X>) : M.ChunkList<X> {
+    switch t {
+      case null null;
+      case (?r) reduceSort(@ r, k, le);
+    }
+  };
+
+  /// The merge sort's output: the level tree over the sorted stream (`chunkStreamTree`).
+  public func sortTree<X>(k : Nat, le : (X, X) -> Bool, t : ?Tree_<X>) : ?M.LevelTree_<[(X, Symbol)]> {
+    M.chunkStreamTree(sortedStream(k, le, t))
+  };
+
   /// The elements of an output tree, in order, read with `peek`: a correctness check, outside the semantics, recording
   /// nothing.
   public func peekVals<X>(t : ?M.LevelTree_<[(X, Symbol)]>) : [X] {

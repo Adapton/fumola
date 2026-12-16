@@ -1085,6 +1085,15 @@ module {
       };
     }
   };
+  /// The leaf sort and the chunk merge, for the merge sort on the list tree (`listTree.fumola`'s `sortedStream`): a
+  /// leaf's chunk sorted by `le` in the thunk `chunkSort(name)`, and two sorted chunk streams merged a chunk at a time
+  /// from their starts. Each only calls the function above, adding no effect.
+  public func chunkLeafSortedBy<X>(name : Symbol, elems : [(Symbol, X)], nil : ChunkList_<X>, le : (X, X) -> Bool) : ChunkList<X> {
+    leafSortedBy(name, elems, nil, le)
+  };
+  public func chunkMergeStreamsBy<X>(xs : ChunkList<X>, ys : ChunkList<X>, k : Nat, nil : ChunkList_<X>, le : (X, X) -> Bool) : ChunkList<X> {
+    chunkMergeBy(xs, 0, ys, 0, [], k, nil, le)
+  };
   public func chunkTreeSortBy_<X>(t : ?SeqTree_<[(Symbol, X)]>, k : Nat, le : (X, X) -> Bool) : ChunkList_<X> {
     let nil = `(nilChunks) := thunk { null };
     if (t == null) { return nil };
