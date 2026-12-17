@@ -1,0 +1,10 @@
+import A "fumola/system/adapton";
+do {
+  A.reset();
+  let x = `input := 1;
+  let t = `read := thunk { @ x };
+  let _ = force t;
+  let _ = `input := 2;
+  let _ = force t;
+  prim "print" (A.IntoJSON.fromEdgeHistoryItems(A.peekHistory().edges))
+}
