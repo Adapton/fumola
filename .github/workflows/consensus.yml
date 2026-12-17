@@ -40,7 +40,9 @@ jobs:
         working-directory: self
         run: cargo build --release -p fumola --bin fumola-eval
       - name: Against the standard
-        run: python3 consensus/tools/run.py --standard --out out --fumola self
+        run: |
+          test "$(cat consensus/standard/VERSION)" = 6
+          python3 self/tools/check-v6.py consensus out
       - name: The report
         if: always()
         run: cat out/report.md >> "$GITHUB_STEP_SUMMARY" || true

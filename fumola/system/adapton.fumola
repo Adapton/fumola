@@ -1361,6 +1361,10 @@ module {
             "{ \"source\":" # fromNodeId(edge.source) #
             ", \"target\": " # fromNodeId(edge.target) #
             ", \"action\": " # fromAction(edge.action) #
+            ", \"status\": " # (switch (edge.status) {
+                case (#aligned) "\"aligned\"";
+                case (#signaled) "\"signaled\""
+            }) #
             ", \"metaTimes\": " # fromMetaTimes(edge.metaTimes) #
             "}"
         };
