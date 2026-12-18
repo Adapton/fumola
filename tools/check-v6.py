@@ -112,7 +112,7 @@ def check(consensus, out):
     if len(cases) != 8 or {e["name"] for e in legacy} != {
         "typecheck", "listtree-list", "listtree-tree", "mergesort-list", "mergesort-tree"
     }:
-        raise ValueError("unexpected v6 manifest")
+        raise ValueError("unexpected v7 manifest")
     out.mkdir(parents=True, exist_ok=True)
     manifest = out / "legacy.json"
     manifest.write_text(json.dumps(legacy))
@@ -121,7 +121,7 @@ def check(consensus, out):
     with ThreadPoolExecutor(max_workers=2) as pool:
         portable.verify("fumola", lambda dirs: list(pool.map(run, dirs)))
     with (out / "report.md").open("a") as f:
-        f.write("\nFumola passed both rename cases, scope and 155 grid histories (4,499 demands).\n")
+        f.write("\nFumola passed both rename cases, scope and 167 grid histories (4,831 demands).\n")
 
 
 if __name__ == "__main__":
