@@ -221,10 +221,9 @@ pub struct GraphicalState {
     /// force or a repair finishes with the stack back at this depth, the propagation is complete
     #[serde(default)]
     pub propagation_depth: Option<usize>,
-    /// (performance mode) the newest edge from the top level to each target: the only one of them that matters, as what
-    /// keeps the target read; the top level, being no thunk, is never repaired
+    /// Collector roots, independent of the DCG reader index.
     #[serde(default)]
-    pub top_edges: HashMap<(Space, Time), EdgeId>,
+    pub roots: HashMap<(Space, Time), ()>,
 }
 
 // PartialEq, Eq and Hash so that a history can be a `Value::AdaptonHistory` -- a value form
@@ -525,18 +524,13 @@ impl GraphicalState {
         let id = self.next_edge_id.clone();
         self.next_edge_id = self.next_edge_id.next();
         let readers_key = (target.0.clone(), target.1.clone());
-        // The top level is no thunk, so nothing repairs it, and of its edges to one target only the newest matters, as
-        // what keeps that target read. In the performance mode the newest is kept in a map (`top_edges`), replacing the
-        // one before it, and stays out of the top level's trace; a scan of that trace per new edge would be quadratic in
-        // an edit's walk of its input. Inside a thunk every edge stays: repair walks them all.
-        let top_level = crate::vm_prim::perf_mode() && self.stack.is_empty();
-        if top_level {
-            if let Some(old) = self.top_edges.insert(readers_key.clone(), id.clone()) {
-                self.remove_edge(&old);
-            }
-        } else {
-            self.trace.push_back(id.clone());
+        if crate::vm_prim::perf_mode() && self.stack.is_empty() {
+            // A caller has no thunk to repair. Preserve reachability without a reader.
+            // The fresh ID only pairs a force frame with its return.
+            self.roots.insert(readers_key, ());
+            return Ok(id);
         }
+        self.trace.push_back(id.clone());
         let source = self.current_node();
         match self.edges_by_target.get_mut(&readers_key) {
             Some(edge_ids) => {
@@ -821,7 +815,7 @@ impl GraphicalState {
                 .get(&key)
                 .map_or(false, |ids| !ids.is_empty());
             checked += 1;
-            if read || id == self.current_node {
+            if read || self.roots.contains_key(&key) || id == self.current_node {
                 still_read += 1;
                 continue;
             }
@@ -927,6 +921,7 @@ impl GraphicalState {
             ("dcg.stackFrames".into(), self.stack.len(), b(&self.stack)),
             ("dcg.stackFrameTraces".into(), frame_trace, 0),
             ("dcg.trace".into(), self.trace.len(), b(&self.trace)),
+            ("dcg.roots".into(), self.roots.len(), b(&self.roots)),
             ("dcg.unreached".into(), self.unreached.len(), 0),
             (
                 "dcg.history.events".into(),
@@ -1199,7 +1194,7 @@ impl CacheState for GraphicalState {
             history: History::new(),
             unreached: Vector::new(),
             propagation_depth: None,
-            top_edges: HashMap::new(),
+            roots: HashMap::new(),
         }
     }
 
@@ -1428,6 +1423,10 @@ impl CacheState for GraphicalState {
         match fr.kind {
             FrameKind::Force(_node_id, edge_id) => {
                 self.extend_history_with_event(Event::ForceEnd(edge_id.clone()));
+                if crate::vm_prim::perf_mode() && self.stack.is_empty() {
+                    self.collect_unreached();
+                    return Ok(());
+                }
                 self.update_edge(&edge_id, action, Some(fr.meta_time))?;
                 // A thunk that ends with a signaled edge in its own trace -- one of its dependencies was
                 // re-allocated with new contents while it ran, after it had used it -- has a result built on a stale
