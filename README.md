@@ -208,10 +208,11 @@ See the [contributor guidelines](.github/CONTRIBUTING.md) for the rest.
 
 ## Consensus
 
-Fumola's Adapton is one of three implementations, with [adapton-rs](https://github.com/Adapton/adapton-rs) and
-[adapton-ml](https://github.com/Adapton/adapton-ml), that log the same history (events, node versions, edges) for the
-same program. None is canonical: the standard is the history all three agreed on, kept in
-[adapton-consensus](https://github.com/Adapton/adapton-consensus). The `Consensus` workflow checks Fumola against it on
-every pull request; a change that alters the history fails it, and a new semantics is proposed in adapton-consensus,
-named in this repository's `consensus-ref` file (normally `main`) while the three follow it. See its
-[WORKFLOW.md](https://github.com/Adapton/adapton-consensus/blob/main/WORKFLOW.md).
+CI uses [`consensus-ref`](consensus-ref) to select the [adapton-consensus](https://github.com/Adapton/adapton-consensus) checkout.
+Run the shared experiments with that checkout to reproduce the check. The checker compares
+outputs with fresh computations and normalized DCG histories with the standard.
+Timing and crossover points are measured separately.
+
+This port is a **Secondary** member. Once the Core implementations agree on a change,
+Secondary ports can advance independently by updating their reference and rerunning the checks.
+See the [adoption process](https://github.com/Adapton/adapton-consensus/blob/main/WORKFLOW.md) and [member status](https://github.com/Adapton/adapton-consensus/blob/main/members.json).
