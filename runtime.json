@@ -1,0 +1,8 @@
+{
+  "hash": "dca4be77703e4d94",
+  "commit": "133a8e40dde2b47efa91badf9e583951f0449f77",
+  "built": "2026-12-19T02:32:48Z",
+  "js": "/v/dca4be77703e4d94/fumola_wasm.js",
+  "wasm": "/v/dca4be77703e4d94/fumola_wasm_bg.wasm",
+  "vendor": "/vendor/abe7615d10f27c95"
+}
