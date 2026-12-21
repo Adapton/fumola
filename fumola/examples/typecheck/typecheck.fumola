@@ -4,7 +4,7 @@ import L "../../collections/loop";
 
 /// The type-checking experiment (Adapton/adapton-consensus, `typecheck`): a toy version of Hazel report 98's
 /// (hazelgrove/hazel#3248), the statics of a program of top-level definitions kept up to date across edits to one
-/// definition at a time. A port of adapton-consensus's `drivers/ocaml/typecheck.ml`, operation for operation, so
+/// definition at a time. A port of `adapton-ml/experiments/typecheck.ml`, operation for operation, so
 /// that Fumola's history agrees with adapton-ml's item for item.
 ///
 ///    The language: definitions `x = e`, in order, each seeing the ones before it.
