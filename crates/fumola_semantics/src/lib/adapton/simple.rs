@@ -223,11 +223,11 @@ impl CacheState for SimpleState {
         let cells = cells.update(time, new_cell);
         if beh == PutBeh::Put {
             if cells.len() > cells_orig_len {
-                counts.cells += 1;
+                if crate::adapton::state::counting() { counts.cells += 1; }
                 if is_thunk {
-                    counts.thunk_cells += 1
+                    if crate::adapton::state::counting() { counts.thunk_cells += 1 }
                 } else {
-                    counts.non_thunk_cells += 1;
+                    if crate::adapton::state::counting() { counts.non_thunk_cells += 1; }
                 }
             }
         };
@@ -276,13 +276,13 @@ impl CacheState for SimpleState {
             if let Some(cache_value) = tc.result
                 && !settings.force_begin_always_misses
             {
-                counts.force_begin_cache_hit += 1;
-                counts.forces += 1;
-                counts.reuses += 1;
+                if crate::adapton::state::counting() { counts.force_begin_cache_hit += 1; }
+                if crate::adapton::state::counting() { counts.forces += 1; }
+                if crate::adapton::state::counting() { counts.reuses += 1; }
                 Ok(ForceBeginResult::CacheHit(MetaTime::new(), cache_value))
             } else {
-                counts.force_begin_cache_miss += 1;
-                counts.forces += 1;
+                if crate::adapton::state::counting() { counts.force_begin_cache_miss += 1; }
+                if crate::adapton::state::counting() { counts.forces += 1; }
                 self.push_stack();
                 self.thunk_pointer = Some(pointer);
                 self.space = tc.space.clone();

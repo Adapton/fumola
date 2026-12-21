@@ -207,7 +207,13 @@ module {
         // Downstream of the level tree, so downstream of `prim "symbolLevel"`.
         // These moved when that hash stopped depending on the target's pointer
         // width, and they now hold on every target.
-        assert scene.history.events.size() == 504;
+        // The 24 pokes are now explicit history events. They add no graph edges.
+        var pokes = 0;
+        for (e in scene.history.events.vals()) {
+            switch (e.event) { case (#pokeNode(_)) { pokes += 1 }; case _ {} }
+        };
+        assert pokes == 24;
+        assert scene.history.events.size() == 504 + pokes;
         assert scene.history.nodes.size() == 184;
         assert scene.history.edges.size() == 271;
         assert scene.objects.size() == 279;
@@ -298,8 +304,9 @@ module {
         assert (sizes == {
                 left = 76;
                 right = 68;
-                equal = 54;
-                notEqual = 14;
+                // The native diff also finds seven changed bodies and three changed cells.
+                equal = 58;
+                notEqual = 10;
                 onlyLeft = 8;
                 onlyRight = 0
             });

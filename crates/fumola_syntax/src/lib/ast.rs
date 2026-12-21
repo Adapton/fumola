@@ -1095,6 +1095,9 @@ pub enum PrimFunction {
     /// cell holds, recorded as an edge that depends on that part alone.
     AdaptonGetAt,
     /// A timed span begins (adapton.fumola's `timeBegin`): its label, a text. A history event, taking no meta-time.
+    AdaptonCountVector,
+    AdaptonResetStats,
+    AdaptonCheckpoint,
     AdaptonTimeBegin,
     /// The innermost timed span, of this label, ends (adapton.fumola's `timeEnd`): its history event carries the counts
     /// within it; answers its microseconds.
@@ -1149,6 +1152,9 @@ impl PrimFunction {
             "\"symbolPrintHash\"" => SymbolPrintHash,
             "\"symbolOfText\"" => SymbolOfText,
             "\"adaptonGetAt\"" => AdaptonGetAt,
+            "\"adaptonCountVector\"" => AdaptonCountVector,
+            "\"adaptonResetStats\"" => AdaptonResetStats,
+            "\"adaptonCheckpoint\"" => AdaptonCheckpoint,
             "\"adaptonTimeBegin\"" => AdaptonTimeBegin,
             "\"adaptonTimeEnd\"" => AdaptonTimeEnd,
             "\"intoSymbol\"" => IntoSymbol,

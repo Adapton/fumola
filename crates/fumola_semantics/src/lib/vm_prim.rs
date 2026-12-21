@@ -202,6 +202,23 @@ pub fn call_prim_function<A: Active>(
             *active.cont() = Cont::Value_(v);
             Ok(Step {})
         }
+        AdaptonCountVector => {
+            let xs = active.adapton().count_vector_v8().into_iter()
+                .map(|n| Value::Nat(n.into()).into()).collect();
+            *active.cont() = cont_value(Value::Array(fumola_syntax::ast::Mut::Const, xs));
+            Ok(Step {})
+        }
+        AdaptonResetStats => {
+            active.adapton().reset_stats()?;
+            *active.cont() = cont_value(Value::Unit);
+            Ok(Step {})
+        }
+        AdaptonCheckpoint => {
+            let Ok(root) = args.into_adapton_pointer_or(()) else { type_mismatch!(file!(), line!()) };
+            let value = active.adapton().checkpoint(root)?;
+            *active.cont() = Cont::Value_(value);
+            Ok(Step {})
+        }
         AdaptonTimeBegin => {
             if let Ok(label) = args.as_ref().into_text_or(()) {
                 active.adapton().time_begin(label.to_string(), clock_micros());

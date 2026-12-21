@@ -460,6 +460,14 @@ module {
         assert ((peekForce(t)).0).1 == 137;
     };
 
+    /// Standard v8. Snapshots and resets do not add history events.
+    public func countVector() : [Nat] { prim "adaptonCountVector" () };
+    public func resetStats() { prim "adaptonResetStats" () };
+    public type Comparison = (?NodeId, NodeId, Text, Text);
+    public type Checkpoint = (Nat, ?Nat, NodeId, [Comparison]);
+    /// Call after an outer force. Performance modes return null.
+    public func checkpoint(root : Pointer) : ?Checkpoint { prim "adaptonCheckpoint" root };
+
     public func peekHistory() : PeekInfo.History {
         let history = prim "adaptonPeekHistory" ();
 	    history
@@ -713,22 +721,25 @@ module {
 
         let evs = peekEvents();
     
-        assert (evs.size() == 10);
+        assert (evs.size() == 12);
         assert (evs[4] == {event = #addEdge(#edgeId(1003)); metaTime = 3});
         assert (evs[5] == {event = #forceBegin(#edgeId(1003), null); metaTime = 3});
         assert (evs[6] == {event = #addNode(pId_); metaTime = 4});
         assert (evs[7] == {event = #addEdge(#edgeId(1004)); metaTime = 4});
-        assert (evs[8] == {event = #forceEnd(#edgeId(1003)); metaTime = 5});
-        assert (evs[9] == {event = #updateEdge(#edgeId(1003)); metaTime = 5});
+        // The nested put opens and closes signaling even when no dependency needs marking.
+        assert (evs[8] == {event = #signalingBegin(pId_); metaTime = 4});
+        assert (evs[9] == {event = #signalingEnd(pId_); metaTime = 4});
+        assert (evs[10] == {event = #forceEnd(#edgeId(1003)); metaTime = 5});
+        assert (evs[11] == {event = #updateEdge(#edgeId(1003)); metaTime = 5});
      
         assert((force(t)) == p);
 
         let evs = peekEvents();
 
-        assert (evs.size() == 12);
+        assert (evs.size() == 14);
     
-        assert (evs[10] == {event = #forceBegin(#edgeId(1005), ?5); metaTime = 6});
-        assert (evs[11] == {event = #forceEnd(#edgeId(1005)); metaTime = 6});
+        assert (evs[12] == {event = #forceBegin(#edgeId(1005), ?5); metaTime = 6});
+        assert (evs[13] == {event = #forceEnd(#edgeId(1005)); metaTime = 6});
       
         // set to true when this test fails to see the correct output
         if false {
@@ -1285,6 +1296,27 @@ module {
             # "," # debug_show (debug_show (tm.0))
             # "," # debug_show (debug_show mt)
             # "]"
+        };
+
+        public func fromCheckpoint(cp : Checkpoint) : Text {
+            let (count, previous, root, rows) = cp;
+            "{\"eventCount\":" # debug_show count #
+            ",\"previousEventCount\":" # (switch(previous) {case null "null"; case (?n) debug_show n}) #
+            ",\"root\":" # fromNodeId(root) #
+            ",\"comparisons\":" # fromArray<Comparison>(rows, func (row : Comparison) : Text {
+                let (prior, current, kind, relation) = row;
+                "{\"before\":" # (switch(prior) {case null "null"; case (?id) fromNodeId(id)}) #
+                ",\"after\":" # fromNodeId(current) #
+                ",\"kind\":" # debug_show kind # ",\"relation\":" # debug_show relation # "}"
+            }) # "}"
+        };
+
+        /// Pass completed checkpoints in demand order. Leave the array empty for legacy output.
+        public func fromHistory(h : PeekInfo.History, checkpoints : [Checkpoint]) : Text {
+            "{\"events\":" # fromEvents(h.events) #
+            ",\"nodes\":" # fromNodeHistoryItems(h.nodes) #
+            ",\"edges\":" # fromEdgeHistoryItems(h.edges) #
+            (if (checkpoints.size() == 0) "" else ",\"checkpoints\":" # fromArray(checkpoints, fromCheckpoint)) # "}"
         };
 
         public func fromSpace(sp : Space)  : Text {
