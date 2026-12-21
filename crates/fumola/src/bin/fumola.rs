@@ -218,7 +218,7 @@ fn test(state: &mut State) {
             info!("Imported {:?}", path.local_path);
         } else {
             error!("Could not import {:?}", path.local_path);
-            return;
+            std::process::exit(1);
         }
     }
 
@@ -290,6 +290,7 @@ fn test(state: &mut State) {
                     }
                 }
                 _ => {
+                    errors += 1;
                     error!(
                         "Couldn't test non-function declaration. {}",
                         &test.dec_field.dec.1
@@ -305,7 +306,10 @@ fn test(state: &mut State) {
         tests.len() - duplicates,
         passed,
         errors
-    )
+    );
+    if errors != 0 {
+        std::process::exit(1);
+    }
 }
 
 fn repl(state: &mut State) {

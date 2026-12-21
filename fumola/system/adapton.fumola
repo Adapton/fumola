@@ -721,22 +721,25 @@ module {
 
         let evs = peekEvents();
     
-        assert (evs.size() == 10);
+        assert (evs.size() == 12);
         assert (evs[4] == {event = #addEdge(#edgeId(1003)); metaTime = 3});
         assert (evs[5] == {event = #forceBegin(#edgeId(1003), null); metaTime = 3});
         assert (evs[6] == {event = #addNode(pId_); metaTime = 4});
         assert (evs[7] == {event = #addEdge(#edgeId(1004)); metaTime = 4});
-        assert (evs[8] == {event = #forceEnd(#edgeId(1003)); metaTime = 5});
-        assert (evs[9] == {event = #updateEdge(#edgeId(1003)); metaTime = 5});
+        // The nested put opens and closes signaling even when no dependency needs marking.
+        assert (evs[8] == {event = #signalingBegin(pId_); metaTime = 4});
+        assert (evs[9] == {event = #signalingEnd(pId_); metaTime = 4});
+        assert (evs[10] == {event = #forceEnd(#edgeId(1003)); metaTime = 5});
+        assert (evs[11] == {event = #updateEdge(#edgeId(1003)); metaTime = 5});
      
         assert((force(t)) == p);
 
         let evs = peekEvents();
 
-        assert (evs.size() == 12);
+        assert (evs.size() == 14);
     
-        assert (evs[10] == {event = #forceBegin(#edgeId(1005), ?5); metaTime = 6});
-        assert (evs[11] == {event = #forceEnd(#edgeId(1005)); metaTime = 6});
+        assert (evs[12] == {event = #forceBegin(#edgeId(1005), ?5); metaTime = 6});
+        assert (evs[13] == {event = #forceEnd(#edgeId(1005)); metaTime = 6});
       
         // set to true when this test fails to see the correct output
         if false {
