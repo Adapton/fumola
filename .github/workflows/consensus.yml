@@ -42,6 +42,9 @@ jobs:
       - name: Against the standard
         run: |
           test "$(cat consensus/standard/VERSION)" = 8
+          python3 self/experiments/run.py consensus/experiments.json typecheck "$RUNNER_TEMP/typecheck"
+          python3 consensus/tools/typecheck_ref.py consensus/experiments.json typecheck > "$RUNNER_TEMP/expected"
+          diff -w "$RUNNER_TEMP/expected" "$RUNNER_TEMP/typecheck/fumola.out"
           python3 self/tools/check-v8.py consensus
           python3 self/tools/check-v6.py consensus out
       - name: The report

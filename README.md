@@ -1,5 +1,7 @@
 # `fumola`
 
+[Run the type checker and explore the experiment drivers](EXAMPLES.md)
+
 Fumola is an experimental programming language. Its surface is conventional and
 borrowed from Motoko — functions, records, variants, modules — and its execution
 model is **Adapton**: a program's run leaves behind a demanded computation graph
