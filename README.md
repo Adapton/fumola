@@ -208,6 +208,12 @@ See the [contributor guidelines](.github/CONTRIBUTING.md) for the rest.
 
 ## Consensus
 
+The graphical interpreter implements [standard v8](https://github.com/Adapton/adapton-consensus/blob/v8/standard/release-v8.md). With `import A "fumola/system/adapton"`, use `A.countVector()` for a snapshot and `A.resetStats()` between measurement windows. Default history mode keeps the graph log. Set `FUMOLA_PERF=1` for timing alone, or add `FUMOLA_COUNTS=1` for counters without history.
+
+In history mode, call `A.checkpoint(root)` after an outer force. Unwrap the optional observation and append it to an array in demand order. Export with `A.IntoJSON.fromHistory(A.peekHistory(), checkpoints)`. Each output root has an independent baseline. The [agreement driver](tools/check-v8.py) runs QuickHull and mergeSort with and without capture.
+
+Build `cargo +nightly build --release -p fumola --bin fumola-eval`, then run `python3 tools/check-v8.py ../adapton-consensus` for the new checks and `python3 tools/check-v6.py ../adapton-consensus out` for the inherited fixtures.
+
 CI uses [`consensus-ref`](consensus-ref) to select the [adapton-consensus](https://github.com/Adapton/adapton-consensus) checkout.
 Run the shared experiments with that checkout to reproduce the check. The checker compares
 outputs with fresh computations and normalized DCG histories with the standard.

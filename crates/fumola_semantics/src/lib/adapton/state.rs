@@ -29,7 +29,11 @@ pub struct State {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Counts {
+    pub dependency_signals: u64,
+    pub aligned_repairs: u64,
+    pub repair_checks: u64,
     pub cells: u64,
     pub non_thunk_cells: u64,
     pub thunk_cells: u64,
@@ -60,6 +64,13 @@ pub struct Counts {
     /// Forces answered from a cached result, every input unchanged: a hit with a clean trace, or a repair that
     /// realigned every edge (adapton-lean's `Force-hit` and `Repair-aligned`). A timed span's sixth count.
     pub reuses: u64,
+}
+
+/// FUMOLA_PERF=1 selects timing only. Opt back into direct counts with FUMOLA_COUNTS=1.
+pub(crate) fn counting() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| !crate::vm_prim::perf_mode()
+        || std::env::var("FUMOLA_COUNTS").as_deref() == Ok("1"))
 }
 
 impl Counts {
@@ -193,6 +204,25 @@ impl State {
 /// implementation times the same spans; the end carries what the engine counted within the span. With no history
 /// (FUMOLA_PERF=1), a span only reads the clock.
 impl State {
+    pub fn count_vector_v8(&self) -> [u64; 10] {
+        let c = &self.counts;
+        [c.put, c.get, c.forces, c.force_begin_cache_miss, c.reevaluations,
+         c.reuses, c.dependency_signals, c.edges_aligned, c.aligned_repairs, c.repair_checks]
+    }
+
+    pub fn reset_stats(&mut self) -> Res<()> {
+        if !self.spans.is_empty() { return Err(Error::Internal(line!())); }
+        self.counts = Counts::new();
+        Ok(())
+    }
+
+    pub fn checkpoint(&mut self, root: Pointer) -> Res<Value_> {
+        match &mut self.inner {
+            InnerState::Graphical(g) => g.checkpoint(root),
+            _ => Err(Error::Unreachable),
+        }
+    }
+
     /// What a span's end reports, as counted so far: puts (new or matched, not pokes), gets (plain and projected), the
     /// program's own forces, misses (bodies run for want of a result, repairs' forces included), re-evaluations, reuses.
     fn span_counts(&self) -> [u64; 6] {
@@ -376,7 +406,7 @@ impl AdaptonState for State {
         } else if reserved::is_future_reserved_symbol(pointer.into_symbol()?.as_ref()) {
             Err(Error::CannotPutFutureReservedSymbol(pointer.into_symbol()?))
         } else {
-            self.counts.put += 1;
+            if crate::adapton::state::counting() { self.counts.put += 1; }
             let beh = PutBeh::Put;
             self.inner.cache_mut().put_pointer(
                 &self.settings,
@@ -395,7 +425,7 @@ impl AdaptonState for State {
         } else if reserved::is_future_reserved_symbol(&symbol) {
             Err(Error::CannotPutFutureReservedSymbol(symbol))
         } else {
-            self.counts.put += 1;
+            if crate::adapton::state::counting() { self.counts.put += 1; }
             self.inner
                 .cache_mut()
                 .put_symbol(&self.settings, &mut self.counts, symbol, value)
@@ -407,7 +437,7 @@ impl AdaptonState for State {
         if let Some(reserved_symbol) = reserved::into_reserved_symbol(&*pointer.into_symbol()?) {
             self.get_reserved_symbol(reserved_symbol)
         } else {
-            self.counts.get += 1;
+            if crate::adapton::state::counting() { self.counts.get += 1; }
             self.inner.cache_mut().get_pointer(pointer)
         }
     }
@@ -416,19 +446,19 @@ impl AdaptonState for State {
         if !super::proj::is_projection(&proj) {
             return Err(Error::TypeMismatch(line!()));
         }
-        self.counts.get += 1;
+        if crate::adapton::state::counting() { self.counts.get += 1; }
         self.inner.cache_mut().get_pointer_at(pointer, proj)
     }
 
     fn force_begin(&mut self, pointer: Pointer) -> Res<ForceBeginResult> {
-        self.counts.force_begin += 1;
+        if crate::adapton::state::counting() { self.counts.force_begin += 1; }
         self.inner
             .cache_mut()
             .force_begin(&self.settings, &mut self.counts, pointer)
     }
 
     fn force_end(&mut self, value: Value_) -> Res<()> {
-        self.counts.force_end += 1;
+        if crate::adapton::state::counting() { self.counts.force_end += 1; }
         self.inner.cache_mut().force_end(&self.settings, value)
     }
 
@@ -459,14 +489,14 @@ impl AdaptonState for State {
     }
 
     fn put_pointer_delay(&mut self, pointer: Pointer, time: Time, value: Value_) -> Res<()> {
-        self.counts.put_delay += 1;
+        if crate::adapton::state::counting() { self.counts.put_delay += 1; }
         self.inner
             .cache_mut()
             .put_pointer_delay(pointer, time, value)
     }
 
     fn put_symbol_delay(&mut self, symbol: Symbol_, time: Time, value: Value_) -> Res<Pointer> {
-        self.counts.put_delay += 1;
+        if crate::adapton::state::counting() { self.counts.put_delay += 1; }
         self.inner.cache_mut().put_symbol_delay(symbol, time, value)
     }
 

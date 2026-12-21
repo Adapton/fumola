@@ -460,6 +460,14 @@ module {
         assert ((peekForce(t)).0).1 == 137;
     };
 
+    /// Standard v8. Snapshots and resets do not add history events.
+    public func countVector() : [Nat] { prim "adaptonCountVector" () };
+    public func resetStats() { prim "adaptonResetStats" () };
+    public type Comparison = (?NodeId, NodeId, Text, Text);
+    public type Checkpoint = (Nat, ?Nat, NodeId, [Comparison]);
+    /// Call after an outer force. Performance modes return null.
+    public func checkpoint(root : Pointer) : ?Checkpoint { prim "adaptonCheckpoint" root };
+
     public func peekHistory() : PeekInfo.History {
         let history = prim "adaptonPeekHistory" ();
 	    history
@@ -1285,6 +1293,27 @@ module {
             # "," # debug_show (debug_show (tm.0))
             # "," # debug_show (debug_show mt)
             # "]"
+        };
+
+        public func fromCheckpoint(cp : Checkpoint) : Text {
+            let (count, previous, root, rows) = cp;
+            "{\"eventCount\":" # debug_show count #
+            ",\"previousEventCount\":" # (switch(previous) {case null "null"; case (?n) debug_show n}) #
+            ",\"root\":" # fromNodeId(root) #
+            ",\"comparisons\":" # fromArray<Comparison>(rows, func (row : Comparison) : Text {
+                let (prior, current, kind, relation) = row;
+                "{\"before\":" # (switch(prior) {case null "null"; case (?id) fromNodeId(id)}) #
+                ",\"after\":" # fromNodeId(current) #
+                ",\"kind\":" # debug_show kind # ",\"relation\":" # debug_show relation # "}"
+            }) # "}"
+        };
+
+        /// Pass completed checkpoints in demand order. Leave the array empty for legacy output.
+        public func fromHistory(h : PeekInfo.History, checkpoints : [Checkpoint]) : Text {
+            "{\"events\":" # fromEvents(h.events) #
+            ",\"nodes\":" # fromNodeHistoryItems(h.nodes) #
+            ",\"edges\":" # fromEdgeHistoryItems(h.edges) #
+            (if (checkpoints.size() == 0) "" else ",\"checkpoints\":" # fromArray(checkpoints, fromCheckpoint)) # "}"
         };
 
         public func fromSpace(sp : Space)  : Text {

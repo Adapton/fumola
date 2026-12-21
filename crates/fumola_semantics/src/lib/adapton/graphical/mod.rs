@@ -221,8 +221,13 @@ pub struct GraphicalState {
     /// force or a repair finishes with the stack back at this depth, the propagation is complete
     #[serde(default)]
     pub propagation_depth: Option<usize>,
-    /// (performance mode) the newest edge from the top level to each target: the only one of them that matters, as what
-    /// keeps the target read; the top level, being no thunk, is never repaired
+    /// Root liveness only. No top-level dependency is installed in performance mode.
+    #[serde(default)]
+    pub roots: im_rc::HashSet<(Space, Time)>,
+    /// One persistent, immutable observation per output and logical time.
+    #[serde(skip)]
+    baselines: HashMap<(Space, Time), (usize, Snapshot)>,
+    /// Kept empty for compatibility with old serialized states.
     #[serde(default)]
     pub top_edges: HashMap<(Space, Time), EdgeId>,
 }
@@ -407,6 +412,63 @@ impl Node {
     }
 }
 
+type Snapshot = HashMap<(Space, Time), (NodeId, bool, Option<Value_>)>;
+
+impl GraphicalState {
+    /// Return the settled comparison as ordinary Fumola data. Never traverse a stored pointer.
+    pub fn checkpoint(&mut self, root: Pointer) -> Res<Value_> {
+        use fumola_syntax::shared::Share;
+        if !history_on() { return Ok(Value::Null.share()); }
+        let key = (root.clone(), self.time.clone());
+        let count = self.history.events.len();
+        let prior = self.baselines.get(&key);
+        let id = match self.history.events.back().map(|e| &e.event) {
+            Some(Event::ForceEnd(id) | Event::UpdateEdge(id)) => id,
+            _ => return Err(Error::Internal(line!())),
+        };
+        let edge = self.edges.get(id).ok_or(Error::Internal(line!()))?;
+        if !self.stack.is_empty() || self.propagation_depth.is_some()
+            || edge.source != Self::root_node() || edge.target.0 != root
+            || prior.is_some_and(|(n,_)| *n == count) {
+            return Err(Error::Internal(line!()));
+        }
+        let root_id = self.get_node(&root)?.0;
+        let mut current = Snapshot::new();
+        let mut rows: Vector<Value_> = Vector::new();
+        for (space, times) in &self.space_time {
+            for (time, versions) in times {
+                let Some((mt,node)) = Self::latest_version(versions) else { continue };
+                let k = (space.clone(), time.clone());
+                let id = (space.clone(), time.clone(), mt.clone());
+                let (cell, value) = match node {
+                    Node::NonThunk(v) => (true, Some(v.clone())),
+                    Node::Thunk(t) => (false, t.result.as_ref().map(|(_,v)| v.clone())),
+                };
+                let old = prior.and_then(|(_,sites)| sites.get(&k));
+                let relation = match (old, &value) {
+                    (_, None) => "unevaluated",
+                    (None, _) => "new",
+                    (Some((_,kind,Some(a))),Some(b)) if *kind == cell =>
+                        if a == b { "same" } else { "changed" },
+                    _ => "unknown",
+                };
+                rows.push_back(Value::Tuple(crate::tup![
+                    old.map(|x| x.0.clone()).into_value_(), id.clone().into_value_(),
+                    Value::Text(if cell { "cell" } else { "result" }.to_owned().into()).share(),
+                    Value::Text(relation.to_owned().into()).share()
+                ]).share());
+                current.insert(k, (id,cell,value));
+            }
+        }
+        let previous = prior.map(|(n,_)| Value::Nat((*n).into()).share());
+        self.baselines.insert(key, (count,current));
+        Ok(Value::Option(Value::Tuple(crate::tup![
+            Value::Nat(count.into()).share(), previous.into_value_(),
+            root_id.into_value_(), rows.into_value_()
+        ]).share()).share())
+    }
+}
+
 /// Whether the graph keeps its `History` (every event, node version and edge, an output only, used by no algorithm):
 /// on unless FUMOLA_ADAPTON_HISTORY=0, read once. Off, a long run's memory is the graph's, not its log's.
 fn history_on() -> bool {
@@ -525,18 +587,11 @@ impl GraphicalState {
         let id = self.next_edge_id.clone();
         self.next_edge_id = self.next_edge_id.next();
         let readers_key = (target.0.clone(), target.1.clone());
-        // The top level is no thunk, so nothing repairs it, and of its edges to one target only the newest matters, as
-        // what keeps that target read. In the performance mode the newest is kept in a map (`top_edges`), replacing the
-        // one before it, and stays out of the top level's trace; a scan of that trace per new edge would be quadratic in
-        // an edit's walk of its input. Inside a thunk every edge stays: repair walks them all.
-        let top_level = crate::vm_prim::perf_mode() && self.stack.is_empty();
-        if top_level {
-            if let Some(old) = self.top_edges.insert(readers_key.clone(), id.clone()) {
-                self.remove_edge(&old);
-            }
-        } else {
-            self.trace.push_back(id.clone());
+        if crate::vm_prim::perf_mode() && self.stack.is_empty() {
+            self.roots.insert(readers_key);
+            return Ok(id);
         }
+        self.trace.push_back(id.clone());
         let source = self.current_node();
         match self.edges_by_target.get_mut(&readers_key) {
             Some(edge_ids) => {
@@ -582,11 +637,8 @@ impl GraphicalState {
         updated_action: Action,
         meta_time_begin: Option<MetaTime>,
     ) -> Res<()> {
-        let edge = self
-            .edges
-            .get(edge_id)
-            .ok_or(Error::Internal(line!()))?
-            .clone();
+        if crate::vm_prim::perf_mode() && self.stack.is_empty() { return Ok(()); }
+        let edge = self.edges.get(edge_id).ok_or(Error::Internal(line!()))?.clone();
         let meta_time = self.meta_time.clone();
         self.edges = self.edges.update(
             edge_id.clone(),
@@ -749,11 +801,11 @@ impl GraphicalState {
         node_id: &NodeId,
     ) -> Res<()> {
         if beh == PutBeh::Put {
-            counts.cells += 1;
+            if crate::adapton::state::counting() { counts.cells += 1; }
             if is_thunk {
-                counts.thunk_cells += 1
+                if crate::adapton::state::counting() { counts.thunk_cells += 1 }
             } else {
-                counts.non_thunk_cells += 1;
+                if crate::adapton::state::counting() { counts.non_thunk_cells += 1; }
             }
             self.extend_history_with_event(Event::AddNode(node_id.clone()));
             let edge_id =
@@ -821,7 +873,7 @@ impl GraphicalState {
                 .get(&key)
                 .map_or(false, |ids| !ids.is_empty());
             checked += 1;
-            if read || id == self.current_node {
+            if read || self.roots.contains(&key) || id == self.current_node {
                 still_read += 1;
                 continue;
             }
@@ -1068,7 +1120,7 @@ impl GraphicalState {
         if !has_readers {
             return;
         }
-        counts.signalings += 1;
+        if crate::adapton::state::counting() { counts.signalings += 1; }
         self.extend_history_with_event(Event::SignalingBegin(from.clone()));
         // (readers of this pointer, past the first hop?)
         let mut work: Vec<((Space, Time), bool)> = vec![(start, false)];
@@ -1100,7 +1152,8 @@ impl GraphicalState {
                 }
                 if elog_on() { eprintln!("  signal edge {:?} {} -> {:?} from {:?}", id.0, match &edge.action { Action::Get(_) | Action::GetAt(..) => "get", Action::Force(..) => "force", Action::ForceBegin(_) => "forcebegin", Action::Put(_) => "put" }, edge.target.0, edge.source.0); }
                 self.set_status(id, Align::Signaled); // DT-cleanIntoDirty ...
-                counts.edges_signaled += 1;
+                if edge.source != root { if crate::adapton::state::counting() { counts.dependency_signals += 1; } }
+                if crate::adapton::state::counting() { counts.edges_signaled += 1; }
                 // ... whose recursive premise dirties the `forces` into the edge's source.
                 work.push(((edge.source.0.clone(), edge.source.1.clone()), true));
             }
@@ -1199,6 +1252,8 @@ impl CacheState for GraphicalState {
             history: History::new(),
             unreached: Vector::new(),
             propagation_depth: None,
+            roots: Default::default(),
+            baselines: Default::default(),
             top_edges: HashMap::new(),
         }
     }
@@ -1250,7 +1305,7 @@ impl CacheState for GraphicalState {
             };
             if same && settings.put_matches_equal_values {
                 if elog_on() { eprintln!("put {:?}: matched, by {:?}", pointer, self.current_node.0); }
-                counts.put_matched += 1;
+                if crate::adapton::state::counting() { counts.put_matched += 1; }
                 if beh == PutBeh::Put {
                     let target = (pointer, time, old_meta.clone());
                     let edge_id = self.new_edge_helper(Action::Put(value), target, None)?;
@@ -1261,7 +1316,7 @@ impl CacheState for GraphicalState {
             // Before the graph changes, so a refused put leaves no trace of itself.
             if settings.check_double_use {
                 if let Err(e) = self.check_double_use(&pointer, &value) {
-                    counts.double_uses += 1;
+                    if crate::adapton::state::counting() { counts.double_uses += 1; }
                     return Err(e);
                 }
             }
@@ -1342,7 +1397,7 @@ impl CacheState for GraphicalState {
         // Every other force records a new edge from the current node.
         let repairing_for = self.repair_awaiting_edge();
         if repairing_for.is_none() {
-            counts.forces += 1;
+            if crate::adapton::state::counting() { counts.forces += 1; }
         }
         let cached = if settings.force_begin_always_misses {
             None
@@ -1370,13 +1425,13 @@ impl CacheState for GraphicalState {
                 let signaled = self.any_signaled(&tc.trace);
                 if elog_on() { eprintln!("force {:?}: {}", node_id.0, if signaled { "repair" } else { "hit" }); }
                 if !signaled {
-                    counts.force_begin_cache_hit += 1;
-                    counts.reuses += 1;
+                    if crate::adapton::state::counting() { counts.force_begin_cache_hit += 1; }
+                    if crate::adapton::state::counting() { counts.reuses += 1; }
                     self.extend_history_with_event(Event::ForceEnd(edge_id));
                     self.collect_unreached();
                     Ok(ForceBeginResult::CacheHit(cache_meta, cache_value))
                 } else {
-                    counts.repairs += 1;
+                    if crate::adapton::state::counting() { counts.repairs += 1; }
                     self.extend_history_with_event(Event::RepairBegin(node_id.clone()));
                     self.push_stack(FrameKind::Repair(RepairFrame {
                         node_id,
@@ -1401,7 +1456,7 @@ impl CacheState for GraphicalState {
                 };
                 if elog_on() { eprintln!("force {:?}: miss", node_id.0); }
                 self.extend_history_with_event(Event::ForceBegin(edge_id.clone(), None));
-                counts.force_begin_cache_miss += 1;
+                if crate::adapton::state::counting() { counts.force_begin_cache_miss += 1; }
                 self.push_stack(FrameKind::Force(node_id.clone(), edge_id));
                 self.current_node = node_id;
                 self.space = tc.space;
@@ -1481,6 +1536,7 @@ impl CacheState for GraphicalState {
                 rf.index += 1; // CT-alreadyClean; also every Put edge whose allocation still holds
                 continue;
             }
+            if crate::adapton::state::counting() { counts.repair_checks += 1; }
             match edge.action.clone() {
                 // A force edge needs its target brought up to date before the comparison, and that may run Fumola
                 // code: pause, and let the VM force it.
@@ -1498,7 +1554,7 @@ impl CacheState for GraphicalState {
                     let current = self.get_node(&edge.target.0)?.1.get_value()?;
                     if action.holds_of(&current) {
                         self.set_status(&edge_id, Align::Aligned); // CT-dirtyIntoClean
-                        counts.edges_aligned += 1;
+                        if crate::adapton::state::counting() { counts.edges_aligned += 1; }
                         rf.index += 1;
                     } else {
                         rf.misaligned = true; // CT-misaligned
@@ -1522,7 +1578,8 @@ impl CacheState for GraphicalState {
             };
             self.pop_stack()?;
             if elog_on() { eprintln!("repair {:?}: aligned", rf.node_id.0); }
-            counts.reuses += 1;
+            if crate::adapton::state::counting() { counts.aligned_repairs += 1; }
+            if crate::adapton::state::counting() { counts.reuses += 1; }
             self.extend_history_with_event(Event::RepairEnd(rf.node_id, RepairOutcome::Aligned));
             self.extend_history_with_event(Event::ForceEnd(rf.demand_edge));
             self.collect_unreached();
@@ -1556,7 +1613,7 @@ impl CacheState for GraphicalState {
         self.extend_history_with_event(Event::AddNode(new_id.clone()));
         if elog_on() { eprintln!("repair {:?}: re-evaluated", rf.node_id.0); }
         self.extend_history_with_event(Event::RepairEnd(rf.node_id, RepairOutcome::Reevaluated));
-        counts.reevaluations += 1;
+        if crate::adapton::state::counting() { counts.reevaluations += 1; }
         self.push_stack(FrameKind::Force(new_id.clone(), rf.demand_edge));
         self.current_node = new_id;
         self.space = space;
@@ -1583,7 +1640,7 @@ impl CacheState for GraphicalState {
         };
         if value == seen && !target_dirty {
             self.set_status(&edge_id, Align::Aligned);
-            counts.edges_aligned += 1;
+            if crate::adapton::state::counting() { counts.edges_aligned += 1; }
             rf.index += 1;
         } else {
             rf.misaligned = true;
