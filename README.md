@@ -206,6 +206,42 @@ Contributions are welcome. A few things worth knowing before a PR:
 
 See the [contributor guidelines](.github/CONTRIBUTING.md) for the rest.
 
+## Standing Demand prototype
+
+The graphical interpreter supports [v9 ordinary roots](https://github.com/Adapton/adapton-consensus/blob/v9/standard/standing-v9.md) with ordinary functions. With `import A "fumola/system/adapton"`, try this in an editor function.
+
+```motoko
+let e = A.editor();
+let g = e.group();
+let x = `input := 2;
+let t = `parity := thunk { (@ x) % 2 };
+
+func subscribe() { e.observe(t) };
+func flush() { e.stabilize() };
+let h = e.standing(g, subscribe);
+x := 3;
+e.standing(g, flush);
+assert (h.read() == ?1);
+h.release();
+assert (h.read() == null);
+assert ((force t) == 1)
+```
+
+Each editor starts with an independent default group. `e.standing(g, body)` selects
+`g` for every synchronous call through that editor during `body()`. It returns
+the body's result and restores the previous group on normal return. Helpers
+can be defined outside the call. Keeping `g` lets another call reuse the
+registrations. A callback invoked later sees the group active when it runs.
+Use `g.observe(t)` and `g.stabilize()` to select the group explicitly.
+
+Observation forces immediately. Stabilization forces every live registration
+in order, including duplicates. A live read forces again, even between a
+write and stabilization. Releasing twice is harmless. Use these operations
+only in the editor, outside thunk evaluation and delivery. Discard the session
+after an evaluation failure. The [v9 replay](tools/check-v9.py) checks
+fresh-process recovery. The [workflow](.github/workflows/consensus.yml)
+builds the pinned Rust comparison driver.
+
 ## Consensus
 
 The graphical interpreter implements [standard v8](https://github.com/Adapton/adapton-consensus/blob/v8/standard/release-v8.md). With `import A "fumola/system/adapton"`, use `A.countVector()` for a snapshot and `A.resetStats()` between measurement windows. Default history mode keeps the graph log. Set `FUMOLA_PERF=1` for timing alone, or add `FUMOLA_COUNTS=1` for counters without history.
