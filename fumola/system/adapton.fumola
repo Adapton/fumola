@@ -462,6 +462,56 @@ module {
 
     /// Standard v8. Snapshots and resets do not add history events.
     public func countVector() : [Nat] { prim "adaptonCountVector" () };
+    /// A synchronous editor. A standing call selects an existing group for
+    /// the dynamic extent of body, including calls through other functions.
+    /// Use only outside thunk evaluation. Discard the editor on engine failure.
+    public func editor() {
+        func group() {
+            var entries = [];
+            var serial = 0;
+            func register(root) {
+                let _ = force root;
+                serial += 1;
+                let key = serial;
+                entries := prim "arrayPushBack" (entries, (key, root));
+                var live = true;
+                func read() {
+                    if (live) { ?(force root) } else { null }
+                };
+                func release() {
+                    if (live) {
+                        live := false;
+                        var kept = [];
+                        for (entry in entries.vals()) {
+                            if (entry.0 != key) {
+                                kept := prim "arrayPushBack" (kept, entry)
+                            }
+                        };
+                        entries := kept
+                    }
+                };
+                { read = read; release = release }
+            };
+            func deliver() {
+                for (entry in entries.vals()) {
+                    let _ = force (entry.1)
+                }
+            };
+            { observe = register; stabilize = deliver }
+        };
+        var current = group();
+        func standing(selected, body) {
+            let previous = current;
+            current := selected;
+            let result = body();
+            current := previous;
+            result
+        };
+        func observe(root) { current.observe(root) };
+        func stabilize() { current.stabilize() };
+        { group = group; standing = standing; observe = observe; stabilize = stabilize }
+    };
+
     public func resetStats() { prim "adaptonResetStats" () };
     public type Comparison = (?NodeId, NodeId, Text, Text);
     public type Checkpoint = (Nat, ?Nat, NodeId, [Comparison]);
