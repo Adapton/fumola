@@ -471,8 +471,8 @@ module {
             var serial = 0;
             func register(root) {
                 let _ = force root;
-                serial += 1;
-                let key = serial;
+                let key = serial + 1;
+                serial := key;
                 entries := prim "arrayPushBack" (entries, (key, root));
                 var live = true;
                 func read() {
@@ -501,7 +501,8 @@ module {
         };
         var current = group();
         func standing(selected, body) {
-            let previous = current;
+            // Copy the methods. A direct binding to current aliases the mutable slot.
+            let previous = { observe = current.observe; stabilize = current.stabilize };
             current := selected;
             let result = body();
             current := previous;

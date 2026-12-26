@@ -6,7 +6,7 @@ v8 = runpy.run_path(str(Path(__file__).with_name('check-v8.py')))
 evaluate = v8['evaluate']
 
 def dynamic_scope():
-    trace = evaluate("""
+    evaluate("""
         let e = A.editor();
         let g = e.group();
         let inner = e.group();
@@ -25,21 +25,14 @@ def dynamic_scope():
         x := 2;
         A.resetStats();
         flush();
-        prim "print" ("scope " # debug_show (A.countVector()));
         assert (A.countVector()[2] == 0);
         e.standing(g, flush);
-        prim "print" ("scope " # debug_show (A.countVector()));
         assert (A.countVector()[2] == 1);
-        let value = h.read();
-        prim "print" ("value " # debug_show value);
-        assert (value == ?3);
+        assert (h.read() == ?3);
         h.release();
-        let after = h.read();
-        prim "print" ("released " # debug_show after);
-        assert (after == null);
+        assert (h.read() == null);
         assert ((force t) == 3)
     """)
-    print(trace)
     print('Dynamic editor scope passed', flush=True)
 
 
@@ -168,10 +161,39 @@ def agree(order, label, actual, reference):
             assert x == y, (order, label, key, i, x, y)
 
 
+def failures():
+    # Distinct errors make delivery past the first failing root observable.
+    traps = """
+    let a = `trapA := thunk { if (@ branch) { 1 } else { force x } };
+    let b = `trapB := thunk { if (@ branch) { 1 } else { assert false; 0 } };
+    """
+    bad = 'AdaptonError(TypeMismatch'
+    checkpoint = 'AdaptonError(Internal'
+    cases = [
+        ('branch := false; let _ = g.observe(a);', bad),
+        ('let handle = g.observe(a); branch := false; let _ = handle.read();', bad),
+        ('let _ = A.checkpoint(left);', checkpoint),
+        ('let _ = force left; let _ = A.checkpoint(right);', checkpoint),
+        ('let _ = force left; let _ = A.checkpoint(left); let _ = A.checkpoint(left);', checkpoint),
+    ]
+    for first, second, error in [('a','b',bad), ('b','a','AssertionFailure')]:
+        cases.append((f'let _ = g.observe(left); let _ = g.observe({first}); '
+                      f'let _ = g.observe({second}); branch := false; g.stabilize();', error))
+    for source, error in cases:
+        try:
+            evaluate(SETUP + traps + source + '()')
+        except RuntimeError as exc:
+            assert error in str(exc), (source, exc)
+        else:
+            raise AssertionError(source)
+        # A failed session is terminal. Start a fresh interpreter each time.
+        evaluate(SETUP + 'let handle = g.observe(left); assert (handle.read() == ?3)')
+    print('Seven failures and clean restarts passed', flush=True)
+
+
 if __name__ == '__main__':
     if not __debug__:
         raise RuntimeError('enable assertions')
-    try:
-        dynamic_scope()
-    finally:
-        replay(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve())
+    dynamic_scope()
+    failures()
+    replay(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve())
