@@ -30,6 +30,11 @@ jobs:
       - name: fumola-eval, from this pull request
         working-directory: self
         run: cargo build --release -p fumola --bin fumola-eval
+      - uses: actions/upload-artifact@v4
+        with:
+          name: evaluator-linux
+          path: self/target/release/fumola-eval
+          retention-days: 1
       - id: core
         run: echo "rs=$(jq -r '.["adapton-rs"].commit' consensus/versions.json)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4

@@ -6,7 +6,7 @@ v8 = runpy.run_path(str(Path(__file__).with_name('check-v8.py')))
 evaluate = v8['evaluate']
 
 def dynamic_scope():
-    evaluate("""
+    trace = evaluate("""
         let e = A.editor();
         let g = e.group();
         let inner = e.group();
@@ -25,14 +25,21 @@ def dynamic_scope():
         x := 2;
         A.resetStats();
         flush();
+        prim "print" ("scope " # debug_show (A.countVector()));
         assert (A.countVector()[2] == 0);
         e.standing(g, flush);
+        prim "print" ("scope " # debug_show (A.countVector()));
         assert (A.countVector()[2] == 1);
-        assert (h.read() == ?3);
+        let value = h.read();
+        prim "print" ("value " # debug_show value);
+        assert (value == ?3);
         h.release();
-        assert (h.read() == null);
+        let after = h.read();
+        prim "print" ("released " # debug_show after);
+        assert (after == null);
         assert ((force t) == 3)
     """)
+    print(trace)
     print('Dynamic editor scope passed', flush=True)
 
 
@@ -164,5 +171,7 @@ def agree(order, label, actual, reference):
 if __name__ == '__main__':
     if not __debug__:
         raise RuntimeError('enable assertions')
-    dynamic_scope()
-    replay(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve())
+    try:
+        dynamic_scope()
+    finally:
+        replay(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve())
