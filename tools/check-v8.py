@@ -8,9 +8,9 @@ symbol = legacy['symbol']
 exe = root / os.getenv('FUMOLA_EVAL','target/release/fumola-eval')
 
 
-def evaluate(source, perf='0', counts='0'):
+def evaluate(source, perf='0', counts='0', imports=''):
     with tempfile.NamedTemporaryFile(mode='w', dir=root, suffix='.fumola') as f:
-        f.write('import A "fumola/system/adapton";\nmodule { public func run() { A.reset();\n'+source+'\n} }')
+        f.write(imports + 'import A "fumola/system/adapton";\nmodule { public func run() { A.reset();\n'+source+'\n} }')
         f.flush()
         path = Path(f.name)
         cmd = [exe,'eval',f'import V "{path.stem}"; V.run()', '-i',*legacy['FILES'],path.name]

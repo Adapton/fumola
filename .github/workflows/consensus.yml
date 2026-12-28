@@ -41,8 +41,12 @@ jobs:
         run: cargo build --release -p fumola --bin fumola-eval
       - name: Against the standard
         run: |
-          test "$(cat consensus/standard/VERSION)" = 8
+          test "$(cat consensus/standard/VERSION)" = 9
           python3 self/tools/check-v8.py consensus
+          status=0
+          python3 self/tools/check-v9.py consensus || status=1
+          python3 self/tools/check-mixed.py consensus || status=1
+          test "$status" = 0
           python3 self/tools/check-v6.py consensus out
       - name: The report
         if: always()

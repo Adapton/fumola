@@ -380,6 +380,48 @@ module {
         };
     };
 
+    /// Standard v9 editor operations. Thread the latest group through edits.
+    /// A handle is local to its group. No engine allocation for registrations.
+    public module Standing {
+        public type Group = (Nat, [(Nat, Pointer)]);
+        public func group() : Group { (0, []) };
+
+        public func observe(g : Group, root : Pointer) : (Group, Nat) {
+            let _ = force root;
+            let live = prim "arrayPushBack" (g.1, (g.0, root));
+            ((g.0 + 1, live), g.0)
+        };
+
+        public func stabilize(g : Group) {
+            for (entry in g.1.vals()) {
+                let root = entry.1;
+                let _ = force root;
+            };
+        };
+
+        public func value(g : Group, handle : Nat) : ?Any {
+            var result = null;
+            for (entry in g.1.vals()) {
+                if (entry.0 == handle) {
+                    let root = entry.1;
+                    let v = force root;
+                    result := ?v;
+                };
+            };
+            result
+        };
+
+        public func release(g : Group, handle : Nat) : Group {
+            var retained = [];
+            for (entry in g.1.vals()) {
+                if (entry.0 != handle) {
+                    retained := prim "arrayPushBack" (retained, entry);
+                };
+            };
+            (g.0, retained)
+        };
+    };
+
     public func reset() {
         prim "adaptonReset" ();
     };

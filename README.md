@@ -208,7 +208,7 @@ See the [contributor guidelines](.github/CONTRIBUTING.md) for the rest.
 
 ## Consensus
 
-The graphical interpreter implements [standard v8](https://github.com/Adapton/adapton-consensus/blob/v8/standard/release-v8.md). With `import A "fumola/system/adapton"`, use `A.countVector()` for a snapshot and `A.resetStats()` between measurement windows. Default history mode keeps the graph log. Set `FUMOLA_PERF=1` for timing alone, or add `FUMOLA_COUNTS=1` for counters without history.
+The graphical interpreter implements the [v8 history format](https://github.com/Adapton/adapton-consensus/blob/v8/standard/release-v8.md). With `import A "fumola/system/adapton"`, use `A.countVector()` for a snapshot and `A.resetStats()` between measurement windows. Default history mode keeps the graph log. Set `FUMOLA_PERF=1` for timing alone, or add `FUMOLA_COUNTS=1` for counters without history.
 
 In history mode, call `A.checkpoint(root)` after an outer force. Unwrap the optional observation and append it to an array in demand order. Export with `A.IntoJSON.fromHistory(A.peekHistory(), checkpoints)`. Each output root has an independent baseline. The [agreement driver](tools/check-v8.py) runs QuickHull and mergeSort with and without capture.
 
@@ -222,3 +222,21 @@ Timing and crossover points are measured separately.
 This port is a **Secondary** member. Once the Core implementations agree on a change,
 Secondary ports can advance independently by updating their reference and rerunning the checks.
 See the [adoption process](https://github.com/Adapton/adapton-consensus/blob/main/WORKFLOW.md) and [member status](https://github.com/Adapton/adapton-consensus/blob/main/members.json).
+
+## Standing Demand (v9)
+
+Use `A.Standing` in the editor. A group is a value. Pass the latest group to every operation and pair each handle with its own group. Observation forces immediately. Stabilization forces all live registrations in order, including duplicates. Reading a released registration gives `null`. Discard the session if a root fails.
+
+```fumola
+let x = `x := 1;
+let t = `double := thunk { (@ x) * 2 };
+let (g, h) = A.Standing.observe(A.Standing.group(), t);
+x := 4;
+A.Standing.stabilize(g);
+assert (A.Standing.value(g, h) == ?8);
+let remaining = A.Standing.release(g, h);
+assert (A.Standing.value(remaining, h) == null);
+assert ((force t) == 8);
+```
+
+Run `python3 tools/check-v9.py ../consensus` with the consensus checkout at v9 and a release build of fumola-eval.
