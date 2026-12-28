@@ -25,7 +25,7 @@ def normalized(h):
     # between runs. Preserve checkpoint order, all fields and multiplicities.
     result['checkpoints'] = [
         dict(cp, comparisons=sorted(cp['comparisons'], key=lambda site: json.dumps(site, sort_keys=True)))
-        for cp in h['checkpoints']
+        for cp in h.get('checkpoints', [])
     ]
     return result
 
@@ -84,6 +84,8 @@ var checkpoints = [];''']
     result = json.JSONDecoder().raw_decode(hist.strip())[0]
     rows = [s for s in counts.splitlines() if s.startswith('C ')]
     assert len(rows) == len(script['steps'])
+    want = sum(bool(step['demands']) for step in script['steps']) if mode == 'capture' else 0
+    assert len(result.get('checkpoints', [])) == want
     return rows, normalized(result)
 
 

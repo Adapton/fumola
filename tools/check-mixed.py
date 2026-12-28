@@ -70,6 +70,7 @@ var group = A.Standing.group();
 var handle = 0;
 var checkpoints = [];"""]
     live = False
+    captures = 0
     for cmd in commands:
         target = None
         if cmd == 'observe':
@@ -98,6 +99,7 @@ var checkpoints = [];"""]
             j = 2 * int(i)
             lines.append(f'lp := L.replace(lp, {j}, (defs[{j}].0, T.editExp({i}, "{kind}")));')
         if target:
+            captures += 1
             lines.append(f'checkpoints := prim "arrayPushBack" (checkpoints, (A.checkpoint({target})).0);')
         lines.append('prim "print" ("C " # debug_show (A.countVector()));')
     lines.append('prim "print" ("H " # A.IntoJSON.fromHistory(A.peekHistory(), checkpoints))')
@@ -107,6 +109,7 @@ var checkpoints = [];"""]
     assert len(counts) == len(commands)
     answers = [json.loads(s[4:]) for s in rows.splitlines() if s.startswith('OUT ')]
     h = driver['normalized'](json.JSONDecoder().raw_decode(data.strip())[0])
+    assert len(h["checkpoints"]) == captures
     return dict(h, counts=counts, answers=answers)
 
 
