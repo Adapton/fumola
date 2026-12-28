@@ -56,3 +56,11 @@ pub mod eval;
 pub mod package;
 pub mod prelude;
 pub mod state;
+
+pub use fumola_syntax::ast;
+
+/// Entry point for trees serialized by the matching parse_static! macro.
+#[doc(hidden)]
+pub fn __decode_static(json: &str) -> ast::Prog {
+    serde_json::from_str(json).expect("invalid embedded Fumola program")
+}

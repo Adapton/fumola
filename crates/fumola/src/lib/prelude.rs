@@ -59,10 +59,12 @@ mod tests {
     /// left `print` bound in the browser and unbound in the CLI.
     #[test]
     fn names_match_the_prelude_source() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../fumola/system/prelude.fumola"
-        );
+        let bundled = concat!(env!("CARGO_MANIFEST_DIR"), "/fumola/system/prelude.fumola");
+        let path = if std::path::Path::new(bundled).exists() {
+            bundled
+        } else {
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../../fumola/system/prelude.fumola")
+        };
         let source = std::fs::read_to_string(path)
             .unwrap_or_else(|e| panic!("could not read {}: {}", path, e));
         let found = names_in(&source);
