@@ -1,0 +1,14 @@
+name: Check publisher
+on:
+  push:
+    branches: [release/check-publisher]
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          HAS_TOKEN: ${{ (secrets.CARGO_REGISTRY_TOKEN || secrets.CRATES_IO_TOKEN) && 'yes' || 'no' }}
+        run: |
+          echo "Publisher configured: $HAS_TOKEN"
+          test "$HAS_TOKEN" = yes
