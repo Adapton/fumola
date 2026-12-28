@@ -1,0 +1,27 @@
+name: Published metadata
+on:
+  push:
+    branches: [release/published-layout]
+permissions:
+  contents: read
+jobs:
+  layout:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          git ls-files -s crates/fumola_proc_macro
+          git grep -n '0\.0\.29' -- crates | cut -c1-130 | head -30
+          git ls-files 'fumola/*' | wc -l
+          du -sh fumola crates/fumola*
+          for name in fumola fumola_parser fumola_semantics fumola_syntax fumola_proc_macro; do
+            echo "$name"
+            curl -fsSL -A 'Fumola https://github.com/Adapton/fumola' "https://crates.io/api/v1/crates/$name/owners" | jq -c '[.users[].login]'
+            sleep 1
+          done
+          curl -fsSL https://static.crates.io/crates/fumola/fumola-0.0.311.crate -o /tmp/pkg
+          tar xOf /tmp/pkg fumola-0.0.311/Cargo.toml.orig | head -32
+          tar tf /tmp/pkg | grep -E 'fumola$|README|LICENSE' | head -10
+          git grep -n 'parse_static' -- crates/fumola_proc_macro | head -18
