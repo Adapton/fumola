@@ -103,11 +103,11 @@ if __name__ == '__main__':
     failure = """
     let flag = `flag := true;
     let bad = `bad := thunk {
-      if ((@ flag) == false) { prim "print" ("FIRST FAILURE"); assert false };
+      if ((@ flag) == false) { assert false };
       1
     };
     let later = `later := thunk {
-      if ((@ flag) == false) { prim "print" ("LATER ROOT") };
+      if ((@ flag) == false) { let _ = force flag };
       2
     };
     let g = A.Standing.group();
@@ -119,7 +119,9 @@ if __name__ == '__main__':
         try:
             evaluate(failure + case + ' ()')
         except RuntimeError as e:
-            assert 'FIRST FAILURE' in str(e) and 'LATER ROOT' not in str(e), e
+            # The evaluator discards buffered print output on interruption.
+            # Only bad asserts. Running later first would force a cell.
+            assert str(e).strip() == 'Error: Interruption(AssertionFailure)', e
         else:
             raise AssertionError('root failure was lost')
         evaluate(failure + observe + 'assert (A.Standing.value(active, h) == ?1)')
