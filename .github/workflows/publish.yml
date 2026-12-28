@@ -1,0 +1,108 @@
+name: Publish Fumola
+on:
+  push:
+    branches: [release/publish-fumola-0.0.312]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Tag the tested interpreter
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: Adapton/fumola
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/$GH_REPO/commits/cabb12c0e53e5ccaf5ba9a9aa8ccf7c6f046550b --jq .commit.tree.sha)" = "$(gh api repos/$GH_REPO/commits/263865fb73086f90fd085cc13d59aaa71dbf00e3 --jq .commit.tree.sha)"
+          if ! gh release view v0.0.312 >/dev/null 2>&1; then
+            gh release create v0.0.312 --target cabb12c0e53e5ccaf5ba9a9aa8ccf7c6f046550b --title 'Fumola 0.0.312 — Adapton v9' --notes 'Standing Demand lets an editor observe roots, stabilize live registrations in order after edits, and release handles independently. Run fumola-eval --stdlib eval to use the bundled Fumola modules. The five Rust packages share version 0.0.312 and require nightly Rust. This release also restores compile-time parsing with parse_static!.'
+          fi
+          test "$(gh api repos/$GH_REPO/commits/v0.0.312 --jq .sha)" = "cabb12c0e53e5ccaf5ba9a9aa8ccf7c6f046550b"
+          gh release view v0.0.312 --json url,isDraft
+  crates:
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: cabb12c0e53e5ccaf5ba9a9aa8ccf7c6f046550b
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52384069598
+          name: fumola-crates
+          path: ${{ runner.temp }}/tested
+      - name: Verify staged sources match the package tests before uploading
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/compare.py" <<'PY'
+          import sys, tarfile
+          from pathlib import PurePosixPath
+          
+          def members(path):
+              with tarfile.open(path) as pkg:
+                  return {f.name: pkg.extractfile(f).read() for f in pkg if f.isfile()
+                          and PurePosixPath(f.name).name not in {'.cargo_vcs_info.json', 'Cargo.lock'}}
+          
+          a, b = map(members, sys.argv[1:])
+          if a != b:
+              sys.exit('Package contents differ: ' + str([p for p in a.keys() | b.keys() if a.get(p) != b.get(p)]))
+          PY
+          bash tools/package-crates.sh
+          for file in "$RUNNER_TEMP"/tested/*.crate; do
+            python3 "$RUNNER_TEMP/compare.py" "$file" "target/package/$(basename "$file")"
+          done
+      - name: Publish existing crates in dependency order
+        shell: bash
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.FUMOLA }}
+        run: |
+          set -euo pipefail
+          mkdir crates/fumola/fumola
+          cp -R fumola/. crates/fumola/fumola/
+          mkdir -p "$RUNNER_TEMP/registry"
+          for name in fumola_syntax fumola_parser fumola_semantics fumola fumola_proc_macro; do
+            file="$name-0.0.312.crate"
+            url="https://static.crates.io/crates/$name/$file"
+            dest="$RUNNER_TEMP/registry/$file"
+            api="https://crates.io/api/v1/crates/$name/0.0.312"
+            agent='Fumola release https://github.com/Adapton/fumola'
+            status=$(curl -sSL --retry 3 -A "$agent" -o "$RUNNER_TEMP/version.json" -w '%{http_code}' "$api")
+            if [[ "$status" == 404 ]]; then
+              cargo publish --no-verify --allow-dirty -p "$name"
+              curl -fsSL --retry-all-errors --retry 8 --retry-delay 6 -A "$agent" "$api" -o "$RUNNER_TEMP/version.json"
+            else
+              test "$status" = 200
+            fi
+            curl -fsSL --retry-all-errors --retry 8 --retry-delay 6 "$url" -o "$dest"
+            checksum=$(jq -er '.version | select(.yanked == false) | .checksum' "$RUNNER_TEMP/version.json")
+            echo "$checksum  $dest" | sha256sum -c -
+            python3 "$RUNNER_TEMP/compare.py" "$RUNNER_TEMP/tested/$file" "$dest"
+            echo "Verified $name 0.0.312 on crates.io"
+          done
+  install:
+    needs: crates
+    runs-on: ubuntu-latest
+    steps:
+      - uses: dtolnay/rust-toolchain@nightly
+      - name: Install from the public registry without the source checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CARGO_PROFILE_DEV_DEBUG=0
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/build"
+          cargo install --debug --locked --version '=0.0.312' fumola
+          fumola-eval --stdlib eval 'import A "fumola/system/adapton"; let x = `x := 1; let t = `double := thunk { (@ x) * 2 }; let (g, h) = A.Standing.observe(A.Standing.group(), t); x := 4; A.Standing.stabilize(g); A.Standing.value(g, h)' | grep -Fx '?8'
+          cargo new --bin client
+          cd client
+          echo 'fumola = "=0.0.312"' >> Cargo.toml
+          echo 'fumola_proc_macro = "=0.0.312"' >> Cargo.toml
+          echo 'fn main() { assert_eq!(fumola_proc_macro::parse_static!("1 + 2"), &fumola::check::parse("1 + 2").unwrap()); }' > src/main.rs
+          cargo run
+          echo "Verified standalone install and macro"
