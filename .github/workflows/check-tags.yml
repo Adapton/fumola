@@ -1,0 +1,17 @@
+name: Release history
+on:
+  push:
+    branches: [release/check-fumola-tags]
+permissions:
+  contents: read
+jobs:
+  history:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: Adapton/fumola
+        run: |
+          gh api repos/Adapton/fumola/tags --paginate --jq '.[].name' | sort -V | tail -25
+          gh release list --limit 6
+          gh api repos/Adapton/fumola/actions/workflows --jq '.workflows[].path'
