@@ -1,60 +1,28 @@
-extern crate proc_macro;
-
+//! Compile a Fumola string literal to a syntax tree.
 use proc_macro::TokenStream;
 use quote::quote;
 
+/// Parse a string literal during compilation. The result is a reference to
+/// one immutable program per expansion and thread. The AST contains Rc data.
 #[proc_macro]
 pub fn parse_static(input: TokenStream) -> TokenStream {
-    let input = get_input_string(input);
-    expand_static(
-        &fumola::check::parse(&input).expect("Parse error"),
-        "::fumola::ast::Prog",
-    )
-}
-
-// Temporarily removed due to possible confusion around the different set of feature flags
-
-// #[proc_macro]
-// pub fn eval_static(input: TokenStream) -> TokenStream {
-//     let input = get_input_string(input);
-//     expand_static(
-//         &fumola::vm::eval(&input).expect("Evaluation error"),
-//         "::fumola::value::Value",
-//     )
-// }
-
-fn expand_static<'de, T: Sized + serde::Serialize + serde::Deserialize<'de>>(
-    value: &T,
-    type_path: &'static str,
-) -> TokenStream {
-    let serialized = fumola::proc_macro::serialize(value).expect("Serialization error");
-    let serialized_ast = proc_macro2::Literal::byte_string(&serialized);
-    let typ = syn::Type::Verbatim(type_path.parse().expect("Type parse error"));
-
-    TokenStream::from(quote! {{
-        // Derived from the `lazy_static!` macro expansion
-        struct STATIC;
-        impl std::ops::Deref for STATIC {
-            type Target = #typ;
-            fn deref(&self) -> &#typ {
-                //struct _AssertSync where #typ: std::marker::Sync;
-                struct _AssertSized where #typ: std::marker::Sized;
-                static ONCE: std::sync::Once = std::sync::Once::new();
-                static mut VALUE: *mut #typ = 0 as *mut #typ;
-                unsafe {
-                    ONCE.call_once(|| VALUE = Box::into_raw(Box::new(
-                        ::fumola::proc_macro::deserialize::<#typ>(#serialized_ast).expect("Deserialization error")
-                    )));
-                    &*VALUE
-                }
-            }
-        };
-        &*STATIC
-    }})
-}
-
-fn get_input_string(input: TokenStream) -> String {
-    syn::parse::<syn::LitStr>(input)
-        .expect("Unexpected macro input")
-        .value()
+    let literal = syn::parse_macro_input!(input as syn::LitStr);
+    let parsed = match fumola::check::parse(&literal.value()) {
+        Ok(p) => p,
+        Err(err) => return syn::Error::new(literal.span(), format!("Fumola parse error: {err:?}"))
+            .to_compile_error().into(),
+    };
+    let json = match serde_json::to_string(&parsed) {
+        Ok(s) => s,
+        Err(err) => return syn::Error::new(literal.span(), err).to_compile_error().into(),
+    };
+    quote! {{
+        ::std::thread_local! {
+            static PROGRAM: &'static ::fumola::ast::Prog = {
+                let tree = ::fumola::__decode_static(#json);
+                ::std::boxed::Box::leak(::std::boxed::Box::new(tree))
+            };
+        }
+        PROGRAM.with(|p| *p)
+    }}.into()
 }

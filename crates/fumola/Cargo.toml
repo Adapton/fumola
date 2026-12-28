@@ -1,27 +1,23 @@
 [package]
 name = "fumola"
-version = "0.0.29"
+version = "0.0.312"
 authors = ["Matthew Hammer", "Ryan Vandersmith"]
 edition = "2021"
 # (fumola-eval, the interpreter that also builds for wasm32-wasip1, is the second binary; `cargo run` means fumola)
 default-run = "fumola"
 license = "Apache-2.0"
-description = "Fumola Programming Language"
+description = "Fumola interpreter with Adapton v9 Standing Demand"
 readme = "README.md"
 documentation = "https://docs.rs/fumola"
-repository = "https://github.com/Adapton/fumola.rs"
+repository = "https://github.com/Adapton/fumola"
 categories = ["wasm"]
 keywords = ["wasm", "fumola", "adapton"]
-include = ["src", "Cargo.toml", "LICENSE", "README.md"]
-
-[profile.dev]
-incremental = true
-debug = true
+include = ["src", "Cargo.toml", "LICENSE", "README.md", "build.rs", "fumola/**/*.fumola"]
 
 [dependencies]
-fumola_syntax = { path = "../fumola_syntax" }
-fumola_semantics = { path = "../fumola_semantics" }
-fumola_parser = { path = "../fumola_parser" }
+fumola_syntax = { version = "=0.0.312", path = "../fumola_syntax" }
+fumola_semantics = { version = "=0.0.312", path = "../fumola_semantics" }
+fumola_parser = { version = "=0.0.312", path = "../fumola_parser" }
 lalrpop = { version = "0.22.2", features = ["lexer"] }
 lalrpop-util = { version = "0.22.2", features = ["lexer"] }
 regex = "1.6.0"
@@ -77,18 +73,3 @@ required-features = ["repl"]
 [[bin]]
 name = "fumola-eval"
 path = "src/bin/fumola-eval.rs"
-
-[[bench]]
-name = "benchmark"
-harness = false
-path = "benches/benchmark.rs"
-
-[[bench]]
-name = "do_big"
-harness = false
-path = "benches/do_big.rs"
-
-[[bench]]
-name = "do_big_mergesort"
-harness = false
-path = "benches/do_big_mergesort.rs"

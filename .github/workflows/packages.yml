@@ -1,0 +1,50 @@
+name: Crate verification
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  packages:
+    runs-on: ubuntu-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+      - name: Package the five crates
+        run: bash tools/package-crates.sh
+      - name: Build and run the extracted archives without the source checkout
+        shell: bash
+        run: |
+          mkdir "$RUNNER_TEMP/client"
+          cp target/package/*.crate "$RUNNER_TEMP/client/"
+          cd "$RUNNER_TEMP/client"
+          for c in fumola_syntax fumola_parser fumola_semantics fumola fumola_proc_macro; do
+            tar xf "$c-0.0.312.crate"
+          done
+          cat > Cargo.toml <<'TOML'
+          [workspace]
+          resolver = "2"
+          members = ["*-0.0.312"]
+          [patch.crates-io]
+          fumola_syntax = { path = "fumola_syntax-0.0.312" }
+          fumola_parser = { path = "fumola_parser-0.0.312" }
+          fumola_semantics = { path = "fumola_semantics-0.0.312" }
+          fumola = { path = "fumola-0.0.312" }
+          fumola_proc_macro = { path = "fumola_proc_macro-0.0.312" }
+          TOML
+          cargo test -p fumola_proc_macro --test parse_static
+          cargo build -p fumola --bins
+          target/debug/fumola eval "1 + 2" | grep -Fx 3
+          target/debug/fumola-eval --stdlib eval 'import A "fumola/system/adapton"; let x = `x := 1; let t = `double := thunk { (@ x) * 2 }; let (g, h) = A.Standing.observe(A.Standing.group(), t); x := 4; A.Standing.stabilize(g); A.Standing.value(g, h)' | grep -Fx '?8'
+          echo "Verified all packaged crates"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fumola-crates
+          path: target/package/*.crate
+          if-no-files-found: error

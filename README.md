@@ -13,6 +13,18 @@ This file is the practical half: how to build it, run it, test it, and change it
 
 ---
 
+## Release 0.0.312
+
+This release supports [Adapton standard v9](https://github.com/Adapton/adapton-consensus/blob/v9/standard/release-v9.md).
+Install the interpreter with nightly Rust. Pass `--stdlib` before `eval` to
+load the bundled Fumola modules without a checkout.
+
+```sh
+cargo +nightly install fumola --version 0.0.312 --locked
+fumola-eval --stdlib eval 'import A "fumola/system/adapton"; let x = `x := 1; let t = `double := thunk { (@ x) * 2 }; let (g, h) = A.Standing.observe(A.Standing.group(), t); x := 4; A.Standing.stabilize(g); A.Standing.value(g, h)'
+# ?8
+```
+
 ## Quick start
 
 Fumola needs a **nightly** toolchain: `fumola_syntax` uses

@@ -26,9 +26,17 @@ fn run() {
             };
             (prog, files)
         }
-        None => fail("usage: fumola-eval eval <program> -i <files...>".into()),
+        None => fail("usage: fumola-eval [--stdlib] eval <program> -i <files...>".into()),
     };
     let mut state = fumola::state::State::empty();
+    if args.first().is_some_and(|arg| arg == "--stdlib") {
+        let modules: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/stdlib.rs"));
+        for &(path, src) in modules {
+            if let Err(e) = state.set_module(None, path.to_owned(), src) {
+                fail(format!("{}: {:?}", path, e))
+            }
+        }
+    }
     for path in files.iter() {
         let src = std::fs::read_to_string(path).unwrap_or_else(|e| fail(format!("{}: {}", path, e)));
         if let Err(e) = state.set_module(None, path.clone(), &src) {

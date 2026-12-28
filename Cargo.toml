@@ -10,7 +10,7 @@ members = [
     "crates/fumola_rt_probe",
     "crates/rust_sort_probe",
     "crates/fumola_mono",
-   #"crates/fumola_proc_macro",
+    "crates/fumola_proc_macro",
 ]
 
 [profile.dev]
