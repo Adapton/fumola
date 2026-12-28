@@ -1,0 +1,14 @@
+name: Fumola publisher
+on:
+  push:
+    branches: [release/verify-fumola-publisher]
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          HAS_TOKEN: ${{ secrets.FUMOLA != '' }}
+        run: |
+          echo "Publisher configured: $HAS_TOKEN"
+          test "$HAS_TOKEN" = true
