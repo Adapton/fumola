@@ -1,5 +1,6 @@
 """Compare Fumola Standing to ordinary force expansion of the v9 fixture."""
 import json
+import tempfile
 import runpy
 import sys
 from pathlib import Path
@@ -10,7 +11,29 @@ roots = {'left-root': 'lroot', 'right-root': 'rroot'}
 inputs = {'branch': 'branch', 'left-input': 'x', 'right-input': 'y'}
 
 
-def replay(script, automatic, capture):
+sys.path.insert(0, str(Path(sys.argv[1]).resolve() / 'tools'))
+import compare
+
+
+def normalized(h):
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / 'history.json'
+        path.write_text(json.dumps(h))
+        result = compare.normalized(path)
+    result['status'] = [e['edge'].get('status') for e in h['edges']]
+    result['checkpoints'] = h['checkpoints']
+    return result
+
+
+def agree(a, b):
+    for key, xs in a.items():
+        ys = b[key]
+        if xs != ys:
+            i = next((j for j,(x,y) in enumerate(zip(xs,ys)) if x != y),min(len(xs),len(ys)))
+            raise AssertionError((key,i,str(xs[i:i+1])[:600],str(ys[i:i+1])[:600]))
+
+
+def replay(script, automatic, mode):
     lines = ['''let branch = `branch := true;
 let x = `left_dash_input := 2;
 let y = `right_dash_input := 2;
@@ -43,10 +66,10 @@ var checkpoints = [];''']
                 assert op == 'value'
                 expected = 'null' if step['error'] else '?' + str(demands[0][1])
                 cmd = f'assert (A.Standing.value({group}, id_{name}) == {expected});'
-        if op == 'stabilize' and not capture:
+        if op == 'stabilize' and mode == 'span':
             cmd = f'A.timed("{args[0]}", func() {{ {cmd} () }});'
         lines.append(cmd)
-        if capture and demands:
+        if mode == 'capture' and demands:
             root = roots[demands[-1][0]]
             lines.append(f'checkpoints := prim "arrayPushBack" (checkpoints, (A.checkpoint({root})).0);')
         lines.append('prim "print" ("C " # debug_show (A.countVector()));')
@@ -56,15 +79,40 @@ var checkpoints = [];''']
     result = json.JSONDecoder().raw_decode(hist.strip())[0]
     rows = [s for s in counts.splitlines() if s.startswith('C ')]
     assert len(rows) == len(script['steps'])
-    return rows, result
+    return rows, normalized(result)
 
 
 if not __debug__:
     raise RuntimeError('assertions required')
 for script in plan['scripts']:
-    for capture in [True, False]:
+    for capture in ['capture','plain','span']:
         expected = replay(script, False, capture)
         actual = replay(script, True, capture)
         assert actual[0] == expected[0], 'counter mismatch'
-        assert actual[1] == expected[1], 'history mismatch'
-        print('v9 replay matched', len(actual[0]), 'commands, capture', capture)
+        agree(actual[1], expected[1])
+        print('v9 replay matched', len(actual[0]), 'commands, mode', capture, flush=True)
+
+failure = """
+let flag = `flag := true;
+let bad = `bad := thunk {
+  if (not (@ flag)) { prim "print" ("FIRST FAILURE"); assert false };
+  1
+};
+let later = `later := thunk {
+  if (not (@ flag)) { prim "print" ("LATER ROOT") };
+  2
+};
+let g = A.Standing.group();
+"""
+observe = 'let (active, h) = A.Standing.observe(g, bad); '
+for case in ['flag := false; ' + observe,
+             observe + 'flag := false; let _ = A.Standing.value(active, h);',
+             observe + 'let (both, _) = A.Standing.observe(active, later); flag := false; A.Standing.stabilize(both);']:
+    try:
+        evaluate(failure + case + ' ()')
+    except RuntimeError as e:
+        assert 'FIRST FAILURE' in str(e) and 'LATER ROOT' not in str(e), e
+    else:
+        raise AssertionError('root failure was lost')
+    evaluate(failure + observe + 'assert (A.Standing.value(active, h) == ?1)')
+print('v9 ordered failures and fresh sessions passed')
