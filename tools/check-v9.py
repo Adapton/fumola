@@ -21,7 +21,12 @@ def normalized(h):
         path.write_text(json.dumps(h))
         result = compare.normalized(path)
     result['status'] = [e['edge'].get('status') for e in h['edges']]
-    result['checkpoints'] = h['checkpoints']
+    # Comparison sites form a multiset. Rust's table iteration order varies
+    # between runs. Preserve checkpoint order, all fields and multiplicities.
+    result['checkpoints'] = [
+        dict(cp, comparisons=sorted(cp['comparisons'], key=lambda site: json.dumps(site, sort_keys=True)))
+        for cp in h['checkpoints']
+    ]
     return result
 
 
@@ -96,11 +101,11 @@ if __name__ == '__main__':
     failure = """
     let flag = `flag := true;
     let bad = `bad := thunk {
-      if (not (@ flag)) { prim "print" ("FIRST FAILURE"); assert false };
+      if ((@ flag) == false) { prim "print" ("FIRST FAILURE"); assert false };
       1
     };
     let later = `later := thunk {
-      if (not (@ flag)) { prim "print" ("LATER ROOT") };
+      if ((@ flag) == false) { prim "print" ("LATER ROOT") };
       2
     };
     let g = A.Standing.group();
