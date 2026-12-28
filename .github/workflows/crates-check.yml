@@ -1,0 +1,24 @@
+name: Crate inventory
+on:
+  push:
+    branches: [release/crates-preflight]
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - env:
+          HAS_CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN != '' }}
+          HAS_CRATES_IO_TOKEN: ${{ secrets.CRATES_IO_TOKEN != '' }}
+          HAS_CARGO_TOKEN: ${{ secrets.CARGO_TOKEN != '' }}
+          HAS_CRATES_TOKEN: ${{ secrets.CRATES_TOKEN != '' }}
+        run: |
+          env | grep '^HAS_'
+          curl -fsSL --retry 3 -A 'Fumola release https://github.com/Adapton/fumola' 'https://crates.io/api/v1/crates?q=fumola&per_page=100' | jq -r '.crates[]|[.name,.max_version,.repository]|@tsv'
+          git ls-files 'crates/*/*' | grep -E '^crates/[^/]+/[^/]+$' | head -75
+          git grep -nE '(include_(str|bytes)!|include!|CARGO_MANIFEST_DIR)' -- 'crates/fumola*/src/*.rs' | cut -c1-145 | head -60
+          git ls-files | grep -Ei 'publish|release|standing|adapton.mo' | head -45
