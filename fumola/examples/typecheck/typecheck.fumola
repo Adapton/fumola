@@ -167,10 +167,15 @@ module {
     if (i >= defs.size()) acc else items(defs, i + 1, prim "arrayPushBack" (acc, (H.text("def-" # defs[i].0), defs[i])))
   };
 
-  public func setup(k : Nat, defs : [(Text, Exp)]) : L.Loop<(Text, Exp), H.T<Ty>> {
+  /// Install the definitions without forcing the checker.
+  public func prepare(k : Nat, defs : [(Text, Exp)]) : L.Loop<(Text, Exp), H.T<Ty>> {
     let depth = H.depthFor(defs.size());
     let empty = H.empty(H.text("ctx"), depth);
-    let lp = L.make(H.text("defs"), k, items(defs, 0, []), empty, step);
+    L.make(H.text("defs"), k, items(defs, 0, []), empty, step)
+  };
+
+  public func setup(k : Nat, defs : [(Text, Exp)]) : L.Loop<(Text, Exp), H.T<Ty>> {
+    let lp = prepare(k, defs);
     let _ = L.run(lp);
     lp
   };
@@ -185,11 +190,16 @@ module {
     }
   };
 
+  /// Read the current diagnostic codes after a demand on the checker.
+  public func diagnostics(lp : L.Loop<(Text, Exp), H.T<Ty>>, defs : [(Text, Exp)]) : [Nat] {
+    let last = @(L.valueAfter(lp, defs.size() - 1));
+    codes(defs, last, 0, [])
+  };
+
   /// The context after the last definition, and each definition's errors, read through the graph: "OUT [..]", for
   /// each definition in order its type's code times 100 plus its errors (tools/typecheck_ref.py's).
   public func out(lp : L.Loop<(Text, Exp), H.T<Ty>>, defs : [(Text, Exp)]) {
-    let last = @(L.valueAfter(lp, defs.size() - 1));
-    prim "print" ("OUT " # debug_show (codes(defs, last, 0, [])))
+    prim "print" ("OUT " # debug_show (diagnostics(lp, defs)))
   };
 
   func setDef(defs : [(Text, Exp)], j : Nat, e : Exp, i : Nat, acc : [(Text, Exp)]) : [(Text, Exp)] {

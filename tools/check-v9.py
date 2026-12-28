@@ -82,37 +82,38 @@ var checkpoints = [];''']
     return rows, normalized(result)
 
 
-if not __debug__:
-    raise RuntimeError('assertions required')
-for script in plan['scripts']:
-    for capture in ['capture','plain','span']:
-        expected = replay(script, False, capture)
-        actual = replay(script, True, capture)
-        assert actual[0] == expected[0], 'counter mismatch'
-        agree(actual[1], expected[1])
-        print('v9 replay matched', len(actual[0]), 'commands, mode', capture, flush=True)
+if __name__ == '__main__':
+    if not __debug__:
+        raise RuntimeError('assertions required')
+    for script in plan['scripts']:
+        for capture in ['capture','plain','span']:
+            expected = replay(script, False, capture)
+            actual = replay(script, True, capture)
+            assert actual[0] == expected[0], 'counter mismatch'
+            agree(actual[1], expected[1])
+            print('v9 replay matched', len(actual[0]), 'commands, mode', capture, flush=True)
 
-failure = """
-let flag = `flag := true;
-let bad = `bad := thunk {
-  if (not (@ flag)) { prim "print" ("FIRST FAILURE"); assert false };
-  1
-};
-let later = `later := thunk {
-  if (not (@ flag)) { prim "print" ("LATER ROOT") };
-  2
-};
-let g = A.Standing.group();
-"""
-observe = 'let (active, h) = A.Standing.observe(g, bad); '
-for case in ['flag := false; ' + observe,
-             observe + 'flag := false; let _ = A.Standing.value(active, h);',
-             observe + 'let (both, _) = A.Standing.observe(active, later); flag := false; A.Standing.stabilize(both);']:
-    try:
-        evaluate(failure + case + ' ()')
-    except RuntimeError as e:
-        assert 'FIRST FAILURE' in str(e) and 'LATER ROOT' not in str(e), e
-    else:
-        raise AssertionError('root failure was lost')
-    evaluate(failure + observe + 'assert (A.Standing.value(active, h) == ?1)')
-print('v9 ordered failures and fresh sessions passed')
+    failure = """
+    let flag = `flag := true;
+    let bad = `bad := thunk {
+      if (not (@ flag)) { prim "print" ("FIRST FAILURE"); assert false };
+      1
+    };
+    let later = `later := thunk {
+      if (not (@ flag)) { prim "print" ("LATER ROOT") };
+      2
+    };
+    let g = A.Standing.group();
+    """
+    observe = 'let (active, h) = A.Standing.observe(g, bad); '
+    for case in ['flag := false; ' + observe,
+                 observe + 'flag := false; let _ = A.Standing.value(active, h);',
+                 observe + 'let (both, _) = A.Standing.observe(active, later); flag := false; A.Standing.stabilize(both);']:
+        try:
+            evaluate(failure + case + ' ()')
+        except RuntimeError as e:
+            assert 'FIRST FAILURE' in str(e) and 'LATER ROOT' not in str(e), e
+        else:
+            raise AssertionError('root failure was lost')
+        evaluate(failure + observe + 'assert (A.Standing.value(active, h) == ?1)')
+    print('v9 ordered failures and fresh sessions passed')
