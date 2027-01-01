@@ -1,0 +1,21 @@
+/* The navigation sets color-scheme before paint. Keep the Fumola editor's
+   syntax roles in both palettes, including the original dark colours. */
+html:root {
+  color-scheme: light dark;
+  --bg: light-dark(#fffefa, #000);
+  --panel: light-dark(#f4f5f7, #0b0b0d);
+  --rule: light-dark(#c6cdd5, #303036);
+  --fg: light-dark(#22262e, #d4d4d4);
+  --dim: light-dark(#535c69, #a1a1ab);
+  --green: light-dark(#416d32, #83b56a);
+  --blue: light-dark(#145e9c, #62a9e3);
+  --pink: light-dark(#963c8d, #c586c0);
+  --type: light-dark(#664797, #b398db);
+  --sym: light-dark(#755479, #b59cba);
+  --op: light-dark(#4946a2, #9999dd);
+  --eff: light-dark(#a02732, #ffaaaa);
+  --str: light-dark(#95451e, #d78c69);
+  --var: light-dark(#20222a, #f6ead2);
+}
+html a:hover { color:light-dark(#0b4778,#7db6e8) }
+#cnav-appearance { flex:none }
