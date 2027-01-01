@@ -2,7 +2,8 @@
 <html lang="en">
   <head>
     <meta charset="utf-8">
-<!-- nav: begin --><script src="https://matthewhammer.org/nav/nav.js"></script><!-- nav: end -->
+<link rel="stylesheet" href="/appearance.css">
+<!-- nav: begin --><meta name="theme-support" content="data-theme"><script src="https://matthewhammer.org/nav/nav.js"></script><!-- nav: end -->
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Fumola — web play</title>
     <meta name="description" content="Write Fumola in the browser, with the library beside you. Highlighted by the language's own lexer.">
@@ -118,7 +119,7 @@
         background: transparent;
         position: relative; z-index: 2;
       }
-      .grip:hover, .grip.dragging { background: #2b3f52; }
+      .grip:hover, .grip.dragging { background: light-dark(#c2d4e4, #2b3f52); }
       body.dragging { cursor: col-resize; user-select: none; }
       /* While dragging, the textarea must not swallow the pointer. */
       body.dragging .editor > textarea { pointer-events: none; }
@@ -149,7 +150,7 @@
         cursor: row-resize; background: transparent;
         position: relative; z-index: 2;
       }
-      .hgrip:hover, .hgrip.dragging { background: #2b3f52; }
+      .hgrip:hover, .hgrip.dragging { background: light-dark(#c2d4e4, #2b3f52); }
       .library:not(.has-source) .hgrip,
       .library[data-outline="closed"] .hgrip,
       .library:not([data-view="library"]) .hgrip { display: none; }
@@ -180,12 +181,12 @@
       .outline-node {
         margin-left: 8px; padding-left: 2px;
         border-left: 2px solid #2a2e37;
-        background: #0d0d11;
+        background: light-dark(#f4f5f7, #0d0d11);
       }
-      .outline-edge { margin-left: 8px; background: #101014; }
-      .outline-edge:hover, .outline-node:hover { background: #16161c; }
+      .outline-edge { margin-left: 8px; background: light-dark(#f0f2f8, #101014); }
+      .outline-edge:hover, .outline-node:hover { background: light-dark(#e0e6ed, #16161c); }
       .outline-internal-result {
-        margin-left: 8px; border-left: 2px solid #2a2e37; background: #0d0d11;
+        margin-left: 8px; border-left: 2px solid #2a2e37; background: light-dark(#f4f5f7, #0d0d11);
       }
       #outline-body .nodeId { color: var(--sym); }
       #outline-body .metaTime { color: var(--dim); }
@@ -364,8 +365,8 @@
       }
       /* One band per meta-time, alternating -- so a group of events that
          happened at the same moment reads as one block. */
-      .events tr.band0 td { background: #0d0d11; }
-      .events tr.band1 td { background: #16161c; }
+      .events tr.band0 td { background: light-dark(#f4f5f7, #0d0d11); }
+      .events tr.band1 td { background: light-dark(#e0e6ed, #16161c); }
       .events td.mt {
         text-align: right; color: var(--dim);
         width: 3.5em; white-space: nowrap;
@@ -414,10 +415,10 @@
         border-top: 1px solid var(--rule);
         margin-top: 0.5rem;
         padding-top: 0.35rem;
-        background: #101017;
+        background: light-dark(#f1f3f6, #101017);
       }
       /* A tone of its own, so three sections read as three. */
-      #modules .examples-root { background: #0e1414; }
+      #modules .examples-root { background: light-dark(#e9f5ef, #0e1414); }
       #modules .examples-root > .dir { color: var(--blue); }
       /* Only the heading is larger. The tree under it matches the modules
          above, so the two read as the same kind of thing; the tone is what
@@ -478,7 +479,7 @@
         border-bottom: 1px dotted #6b4a68;
       }
       .run-here:hover { color: var(--var); border-bottom-color: var(--var); }
-      .run-here[aria-current="true"] { color: var(--var); background: #2a1c29; }
+      .run-here[aria-current="true"] { color: var(--var); background: light-dark(#f8e1ef, #2a1c29); }
       /* The link most often wanted while reading, so it is the one that
          looks clickable: a brighter outline and the foreground colour,
          against the dim border it used to share with every rule on the
@@ -539,12 +540,12 @@
         caret-color: var(--var);
         resize: none; outline: none;
       }
-      .editor > textarea::selection { background: #2a3f55; color: transparent; }
+      .editor > textarea::selection { background: light-dark(#c9e1ff, #2a3f55); color: transparent; }
       /* The line an error stopped on. Behind both layers, so the text and the
          caret sit on top of it. */
       .rowmark {
         position: absolute; left: 0; right: 0; height: 0;
-        background: #3a1c1c; border-left: 2px solid var(--eff);
+        background: light-dark(#ffe8e8, #3a1c1c); border-left: 2px solid var(--eff);
         pointer-events: none; z-index: 0;
       }
 
@@ -589,7 +590,7 @@
       .eff { color: var(--eff); }
       .st  { color: var(--str); }
       .v   { color: var(--var); }
-      .tg  { color: #a586a5; font-weight: 600; }
+      .tg  { color: var(--sym); font-weight: 600; }
 
       @media (max-width: 52rem) {
         .panes { flex-direction: column; }

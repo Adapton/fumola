@@ -2,7 +2,8 @@
 <html lang="en">
   <head>
     <meta charset="utf-8">
-<!-- nav: begin --><script src="https://matthewhammer.org/nav/nav.js"></script><!-- nav: end -->
+<link rel="stylesheet" href="/appearance.css">
+<!-- nav: begin --><meta name="theme-support" content="data-theme"><script src="https://matthewhammer.org/nav/nav.js"></script><!-- nav: end -->
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Fumola</title>
     <meta name="description" content="Fumola: an experimental language whose execution model is Adapton. This host also serves the Fumola runtime, compiled to WebAssembly.">
@@ -243,7 +244,7 @@
       button:hover:not(:disabled) { border-color: #3a3a40; color: var(--var); }
       button:disabled { opacity: 0.4; cursor: default; }
       button.run { color: var(--blue); border-color: #2b3f52; }
-      button.run:hover:not(:disabled) { background: #0d1620; }
+      button.run:hover:not(:disabled) { background: light-dark(#dcedf9, #0d1620); }
 
       textarea {
         display: block;
